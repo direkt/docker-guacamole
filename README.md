@@ -1,8 +1,6 @@
-[![Docker Pulls](https://img.shields.io/docker/pulls/jwetzell/guacamole?label=pulls) ![Docker Stars](https://img.shields.io/docker/stars/jwetzell/guacamole?label=stars)](https://hub.docker.com/r/jwetzell/guacamole)
-
 # Docker Guacamole
 
-**THIS REPO IS A CONTINUATION OF [oznu/docker-guacamole](https://github.com/oznu/docker-guacamole).**
+This is a fork of [jwetzell/docker-guacamole](https://github.com/jwetzell/docker-guacamole), which continues [oznu/docker-guacamole](https://github.com/oznu/docker-guacamole).
 
 A Docker Container for [Apache Guacamole](https://guacamole.apache.org/), a client-less remote desktop gateway. It supports standard protocols like VNC, RDP, and SSH over HTML5.
 
@@ -18,7 +16,7 @@ This container runs the guacamole web client, the guacd server and a postgres da
 docker run \
   -p 8080:8080 \
   -v </path/to/config>:/config \
-  jwetzell/guacamole:1.6.0-20250711
+  ghcr.io/direkt/guacamole:latest
 ```
 
 ## Raspberry Pi / ARMv7
@@ -29,7 +27,7 @@ Now that the image has been converted to a multi-platform image the command for 
 docker run \
   -p 8080:8080 \
   -v </path/to/config>:/config \
-  jwetzell/guacamole:1.6.0-20250711
+  ghcr.io/direkt/guacamole:latest
 ```
 
 ## Parameters
@@ -51,7 +49,7 @@ docker run \
   -p 8080:8080 \
   -v </path/to/config>:/config \
   -e "EXTENSIONS=auth-ldap,auth-duo"
-  jwetzell/guacamole:1.6.0-20250711
+  ghcr.io/direkt/guacamole:latest
 ```
 
 Currently the available extensions are:
@@ -84,7 +82,7 @@ Mapped volumes behave differently when running Docker for Windows and you may en
 version: "2"
 services:
   guacamole:
-    image: jwetzell/guacamole:1.6.0-20250711
+    image: ghcr.io/direkt/guacamole:latest
     container_name: guacamole
     volumes:
       - postgres:/config

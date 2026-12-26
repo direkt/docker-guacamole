@@ -1,4 +1,5 @@
-FROM jwetzell/guacamole:base
+ARG BASE_IMAGE=ghcr.io/direkt/guacamole:base
+FROM ${BASE_IMAGE}
 
 WORKDIR ${GUACAMOLE_HOME}
 
