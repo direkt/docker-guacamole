@@ -12,33 +12,42 @@ This container runs the guacamole web client, the guacd server and a postgres da
 
 ## Usage
 
+Copy [docker-compose.yaml](docker-compose.yaml) to a folder of its own, such as `/opt/guacamole`:
+
+```yml
+services:
+    guacamole:
+        image: 'ghcr.io/direkt/guacamole:latest'
+        volumes:
+            - './config:/config'
+        ports:
+            - '8080:8080'
+        restart: always
+```
+
+Then, from that folder, start it. The same command updates it to the latest image:
+
 ```shell
-docker run \
-  -p 8080:8080 \
-  -v </path/to/config>:/config \
-  ghcr.io/direkt/guacamole:latest
+docker compose up -d --pull always
 ```
 
 ## Parameters
 
 The parameters are split into two halves, separated by a colon, the left hand side representing the host and the right the container side.
 
-* `-p 8080:8080` - Binds the service to port 8080 on the Docker host, **required**
-* `-v /config` - The config and database location, **required**
-* `-e EXTENSIONS` - See below for details.
+* `ports: 8080:8080` - Binds the service to port 8080 on the Docker host, **required**
+* `volumes: ./config:/config` - The config and database location, **required**
+* `environment: EXTENSIONS` - See below for details.
 
 ## Enabling Extensions
 
-Extensions can be enabled using the `-e EXTENSIONS` variable. Multiple extensions can be enabled using a comma separated list without spaces.
+Extensions can be enabled using the `EXTENSIONS` environment variable. Multiple extensions can be enabled using a comma separated list without spaces.
 
 For example:
 
-```shell
-docker run \
-  -p 8080:8080 \
-  -v </path/to/config>:/config \
-  -e "EXTENSIONS=auth-ldap,auth-duo"
-  ghcr.io/direkt/guacamole:latest
+```yml
+        environment:
+            EXTENSIONS: 'auth-ldap,auth-duo'
 ```
 
 Currently the available extensions are:
@@ -76,7 +85,6 @@ The default username is `guacadmin` with password `guacadmin`.
 Mapped volumes behave differently when running Docker for Windows and you may encounter some issues with PostgreSQL file system permissions. To avoid these issues, and still retain your config between container upgrades and recreation, you can use the local volume driver, as shown in the `docker-compose.yml` example below. When using this setup be careful to gracefully stop the container or data may be lost.
 
 ```yml
-version: "2"
 services:
   guacamole:
     image: ghcr.io/direkt/guacamole:latest
