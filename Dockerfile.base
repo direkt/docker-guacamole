@@ -48,7 +48,7 @@ ADD https://ftp.postgresql.org/pub/source/v${PG_VER}/postgresql-${PG_VER}.tar.gz
 RUN tar -xzvf /tmp/libssh2-${LIBSSH2_VER}.tar.gz \
   && cd libssh2-${LIBSSH2_VER} \
   && ./configure \
-  && make \
+  && make -j$(nproc) \
   && make install \
   && rm -rf /tmp/libssh2-${LIBSSH2_VER}*
 
@@ -56,6 +56,6 @@ RUN tar -xzvf /tmp/libssh2-${LIBSSH2_VER}.tar.gz \
 RUN tar -xzvf /tmp/postgresql-${PG_VER}.tar.gz \
   && cd postgresql-${PG_VER} \
   && ./configure \
-  && make \
+  && make -j$(nproc) \
   && make install \
   && rm -rf /tmp/postgresql-${PG_VER}*
