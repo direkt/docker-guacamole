@@ -1,8 +1,7 @@
 ARG BASE_IMAGE=ghcr.io/direkt/guacamole:base
 
-# These files are the same on every platform, so fetch them natively (without
-# emulation), in parallel, while guacamole-server compiles
-FROM --platform=$BUILDPLATFORM buildpack-deps:noble-curl AS downloads
+# Fetch these files in parallel, while guacamole-server compiles
+FROM buildpack-deps:noble-curl AS downloads
 
 # Keep in sync with GUAC_VER in Dockerfile.base
 ARG GUAC_VER=1.6.0

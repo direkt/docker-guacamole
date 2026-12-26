@@ -4,24 +4,13 @@ This is a fork of [jwetzell/docker-guacamole](https://github.com/jwetzell/docker
 
 A Docker Container for [Apache Guacamole](https://guacamole.apache.org/), a client-less remote desktop gateway. It supports standard protocols like VNC, RDP, and SSH over HTML5.
 
-This image will run on most platforms that support Docker including Docker for Mac, Docker for Windows, Synology DSM and Raspberry Pi 3 boards.
+This image is built for 64-bit x86 (`linux/amd64`) only.
 
 [![IMAGE ALT TEXT](http://img.youtube.com/vi/esgaHNRxdhY/0.jpg)](http://www.youtube.com/watch?v=esgaHNRxdhY "Video Title")
 
 This container runs the guacamole web client, the guacd server and a postgres database.
 
 ## Usage
-
-```shell
-docker run \
-  -p 8080:8080 \
-  -v </path/to/config>:/config \
-  ghcr.io/direkt/guacamole:latest
-```
-
-## Raspberry Pi / ARMv7
-
-Now that the image has been converted to a multi-platform image the command for Raspberry Pi's or other ARM devices is the same.
 
 ```shell
 docker run \
