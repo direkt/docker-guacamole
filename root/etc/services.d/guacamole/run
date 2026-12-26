@@ -1,8 +1,8 @@
 #!/usr/bin/with-contenv sh
 
-until pg_isready; do
-  echo "Waiting for postgres to come up..."
-  sleep 1
+echo "Waiting for postgres to come up..."
+until pg_isready -q; do
+  sleep 0.1
 done
 
 # Create database if it does not exist
@@ -10,7 +10,8 @@ psql -U postgres -lqt | cut -d \| -f 1 | grep -qw $POSTGRES_DB
 if [ $? -ne 0 ]; then
   createuser -U postgres $POSTGRES_USER
   createdb -U postgres -O $POSTGRES_USER $POSTGRES_DB
-  cat /app/guacamole/schema/*.sql | psql -U $POSTGRES_USER -d $POSTGRES_DB -f -
+  # A single transaction avoids a disk flush after every statement
+  cat /app/guacamole/schema/*.sql | psql -1 -U $POSTGRES_USER -d $POSTGRES_DB -f -
   echo "$GUAC_VER" > /config/.database-version
 
   /etc/cont-init.d/30-defaults.sh
@@ -26,4 +27,5 @@ else
 fi
 
 echo "Starting guacamole client..."
-s6-setuidgid root catalina.sh run
+# exec, so that s6 supervises (and stops) tomcat itself rather than this shell
+exec s6-setuidgid root catalina.sh run
