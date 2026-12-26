@@ -1,4 +1,4 @@
-FROM tomcat:9.0.125-jdk17-temurin-noble
+FROM tomcat:9.0.125-jdk17-temurin-noble AS deps
 ARG TARGETPLATFORM
 
 ENV GUAC_VER=1.6.0 \
@@ -39,23 +39,24 @@ RUN apt-get update \
     ghostscript build-essential libreadline-dev \
   && rm -rf /var/lib/apt/lists/*
 
-# Download libssh2 and postgresql source
+# libssh2 and postgresql don't depend on each other, so build them at the same
+# time in their own stages and copy only the installed files into the image
+FROM deps AS libssh2
 ADD https://www.libssh2.org/download/libssh2-${LIBSSH2_VER}.tar.gz /tmp
-ADD https://ftp.postgresql.org/pub/source/v${PG_VER}/postgresql-${PG_VER}.tar.gz /tmp
-
-
-# Build & install libssh2
-RUN tar -xzvf /tmp/libssh2-${LIBSSH2_VER}.tar.gz \
+RUN tar -xzf /tmp/libssh2-${LIBSSH2_VER}.tar.gz \
   && cd libssh2-${LIBSSH2_VER} \
   && ./configure \
   && make -j$(nproc) \
-  && make install \
-  && rm -rf /tmp/libssh2-${LIBSSH2_VER}*
+  && make install DESTDIR=/out
 
-# Build & install postgresql
-RUN tar -xzvf /tmp/postgresql-${PG_VER}.tar.gz \
+FROM deps AS postgresql
+ADD https://ftp.postgresql.org/pub/source/v${PG_VER}/postgresql-${PG_VER}.tar.gz /tmp
+RUN tar -xzf /tmp/postgresql-${PG_VER}.tar.gz \
   && cd postgresql-${PG_VER} \
   && ./configure \
   && make -j$(nproc) \
-  && make install \
-  && rm -rf /tmp/postgresql-${PG_VER}*
+  && make install DESTDIR=/out
+
+FROM deps
+COPY --from=libssh2 /out/ /
+COPY --from=postgresql /out/ /
