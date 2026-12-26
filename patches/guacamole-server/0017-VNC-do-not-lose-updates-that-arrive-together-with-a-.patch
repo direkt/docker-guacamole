@@ -1,0 +1,38 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: direkt <direkt@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 11:01:02 -0800
+Subject: [PATCH] VNC: do not lose updates that arrive together with a resize
+
+Such updates were clipped to the previous size of the display, but still
+recorded as having been sent. The affected region stayed black.
+---
+ src/protocols/vnc/vnc.c | 10 ++++++++++
+ 1 file changed, 10 insertions(+)
+
+diff --git a/src/protocols/vnc/vnc.c b/src/protocols/vnc/vnc.c
+index 4bdc495a..776fc829 100644
+--- a/src/protocols/vnc/vnc.c
++++ b/src/protocols/vnc/vnc.c
+@@ -319,12 +319,22 @@ static rfbBool guac_vnc_handle_messages(guac_client* client) {
+     unsigned int vnc_bpp = rfb_client->format.bitsPerPixel / 8;
+     if (vnc_bpp == GUAC_DISPLAY_LAYER_RAW_BPP && !vnc_client->settings->swap_red_blue) {
+ 
++        int replaced = context->buffer != rfb_client->frameBuffer
++            || guac_rect_width(&context->bounds) != rfb_client->width
++            || guac_rect_height(&context->bounds) != rfb_client->height;
++
+         context->buffer = rfb_client->frameBuffer;
+         context->stride = guac_mem_ckd_mul_or_die(vnc_bpp, rfb_client->width);
+ 
+         /* Update bounds of pending frame to match those of RFB framebuffer */
+         guac_rect_init(&context->bounds, 0, 0, rfb_client->width, rfb_client->height);
+ 
++        /* If the framebuffer was replaced (resized), any updates received
++         * within the same message were clipped to the old bounds. Consider
++         * everything potentially modified, or those updates may be lost. */
++        if (replaced)
++            guac_rect_extend(&context->dirty, &context->bounds);
++
+     }
+ 
+     /* There will be no further drawing operations */

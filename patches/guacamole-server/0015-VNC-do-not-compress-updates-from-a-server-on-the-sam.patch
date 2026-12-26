@@ -1,0 +1,348 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: direkt <direkt@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 10:43:51 -0800
+Subject: [PATCH] VNC: do not compress updates from a server on the same
+ machine
+
+If the "encodings" parameter is not set, and the round trip time shows that the
+VNC server is on the same machine, request raw updates. Compression otherwise
+limits TigerVNC, which encodes using a single thread. Fall back to compressed
+encodings if updates arrive slowly, as for a server behind an SSH tunnel.
+
+Also apply the "compress-level" and "quality-level" parameters before encodings
+are negotiated. They previously had no effect.
+---
+ src/protocols/vnc/display.c  | 105 +++++++++++++++++++++++++++++++++++
+ src/protocols/vnc/display.h  |  63 +++++++++++++++++++++
+ src/protocols/vnc/settings.c |   6 +-
+ src/protocols/vnc/settings.h |   3 +-
+ src/protocols/vnc/vnc.c      |  26 ++++++---
+ src/protocols/vnc/vnc.h      |  18 ++++++
+ 6 files changed, 209 insertions(+), 12 deletions(-)
+
+diff --git a/src/protocols/vnc/display.c b/src/protocols/vnc/display.c
+index e02c0d33..de4b12cf 100644
+--- a/src/protocols/vnc/display.c
++++ b/src/protocols/vnc/display.c
+@@ -34,6 +34,12 @@
+ #include <rfb/rfbclient.h>
+ #include <rfb/rfbproto.h>
+ 
++#include <netinet/in.h>
++#include <linux/tcp.h>
++#include <pthread.h>
++#include <string.h>
++#include <sys/socket.h>
++
+ /* Define cairo_format_stride_for_width() if missing */
+ #ifndef HAVE_CAIRO_FORMAT_STRIDE_FOR_WIDTH
+ #define cairo_format_stride_for_width(format, width) (width*4)
+@@ -120,6 +126,9 @@ void guac_vnc_update(rfbClient* client, int x, int y, int w, int h) {
+ 
+     } /* end manual convert */
+ 
++    /* Track amount of data received, assuming no compression */
++    vnc_client->uncompressed_bytes += (size_t) w * h * vnc_bpp;
++
+     /* Mark modified region as dirty */
+     guac_rect_extend(&context->dirty, &op_bounds);
+ 
+@@ -362,11 +371,107 @@ void guac_vnc_set_pixel_format(rfbClient* client, int color_depth) {
+     }
+ }
+ 
++/**
++ * Replaces the encodings requested by the given VNC client. This affects only
++ * what will be sent when encodings are next negotiated.
++ *
++ * @param client
++ *     The VNC client whose encodings should be replaced.
++ *
++ * @param encodings
++ *     The space-separated list of encodings to use, in order of preference.
++ */
++static void guac_vnc_set_encodings(rfbClient* client, const char* encodings) {
++    /* This string is never freed by libvncclient */
++    client->appData.encodingsString = encodings;
++}
++
++/**
++ * Returns the minimum round trip time observed so far for the TCP connection
++ * to the VNC server.
++ *
++ * @param client
++ *     The VNC client to test.
++ *
++ * @return
++ *     The minimum round trip time in microseconds, or -1 if unknown.
++ */
++static int guac_vnc_get_min_rtt(rfbClient* client) {
++
++    struct tcp_info info;
++    memset(&info, 0, sizeof(info));
++
++    socklen_t length = sizeof(info);
++    if (getsockopt(client->sock, IPPROTO_TCP, TCP_INFO, &info, &length))
++        return -1;
++
++    /* Older kernels may not provide tcpi_min_rtt */
++    if (length < offsetof(struct tcp_info, tcpi_min_rtt) + sizeof(info.tcpi_min_rtt)
++            || info.tcpi_min_rtt == 0 || info.tcpi_min_rtt > INT32_MAX)
++        return -1;
++
++    return (int) info.tcpi_min_rtt;
++
++}
++
++void guac_vnc_check_uncompressed(rfbClient* client, int duration) {
++
++    guac_client* gc = rfbClientGetClientData(client, GUAC_VNC_CLIENT_KEY);
++    guac_vnc_client* vnc_client = (guac_vnc_client*) gc->data;
++
++    size_t bytes = vnc_client->uncompressed_bytes;
++    vnc_client->uncompressed_bytes = 0;
++
++    if (!vnc_client->uncompressed || bytes < GUAC_VNC_UNCOMPRESSED_MIN_SAMPLE)
++        return;
++
++    /* Updates arriving quickly enough are what we expect */
++    if (duration <= 0 || bytes / duration >= GUAC_VNC_UNCOMPRESSED_MIN_THROUGHPUT) {
++        vnc_client->uncompressed_slow_updates = 0;
++        return;
++    }
++
++    /* Tolerate brief hiccups */
++    if (++vnc_client->uncompressed_slow_updates < GUAC_VNC_UNCOMPRESSED_MAX_SLOW_UPDATES
++            && duration < GUAC_VNC_UNCOMPRESSED_MAX_DURATION)
++        return;
++
++    guac_client_log(gc, GUAC_LOG_INFO, "Uncompressed updates from the VNC "
++            "server are too slow (%zu bytes in %i ms). Falling back to "
++            "compressed encodings.", bytes, duration);
++
++    vnc_client->uncompressed = 0;
++    guac_vnc_set_encodings(client, GUAC_VNC_DEFAULT_ENCODINGS);
++
++    pthread_mutex_lock(&(vnc_client->message_lock));
++    if (!SetFormatAndEncodings(client))
++        guac_client_log(gc, GUAC_LOG_WARNING, "Unable to change VNC encodings.");
++    pthread_mutex_unlock(&(vnc_client->message_lock));
++
++}
++
+ rfbBool guac_vnc_malloc_framebuffer(rfbClient* rfb_client) {
+ 
+     guac_client* gc = rfbClientGetClientData(rfb_client, GUAC_VNC_CLIENT_KEY);
+     guac_vnc_client* vnc_client = (guac_vnc_client*) gc->data;
+ 
++    /* The framebuffer is first allocated after connecting and authenticating,
++     * but before encodings are negotiated. If the user has no preference,
++     * choose encodings now that the speed of the connection is known. */
++    if (rfb_client->appData.encodingsString == NULL) {
++
++        int rtt = guac_vnc_get_min_rtt(rfb_client);
++        vnc_client->uncompressed = (rtt >= 0 && rtt <= GUAC_VNC_LOCAL_MAX_RTT);
++
++        guac_client_log(gc, GUAC_LOG_INFO, "Round trip time to VNC server is "
++                "%i us. Preferring %s encodings.", rtt,
++                vnc_client->uncompressed ? "uncompressed" : "compressed");
++
++        guac_vnc_set_encodings(rfb_client, vnc_client->uncompressed
++                ? GUAC_VNC_LOCAL_ENCODINGS : GUAC_VNC_DEFAULT_ENCODINGS);
++
++    }
++
+     /* Use original, wrapped proc to resize the buffer maintained by
+      * libvncclient */
+     return vnc_client->rfb_MallocFrameBuffer(rfb_client);
+diff --git a/src/protocols/vnc/display.h b/src/protocols/vnc/display.h
+index 46bfcb25..8c1b651c 100644
+--- a/src/protocols/vnc/display.h
++++ b/src/protocols/vnc/display.h
+@@ -118,6 +118,69 @@ void* guac_vnc_display_set_owner_size(guac_user* owner, void* data);
+  */
+ void guac_vnc_display_set_size(rfbClient* client, int requested_width, int requested_height);
+ 
++/**
++ * The encodings to request if no encodings are specified in the connection
++ * settings, in order of preference.
++ */
++#define GUAC_VNC_DEFAULT_ENCODINGS "zrle ultra copyrect hextile zlib corre rre raw"
++
++/**
++ * The encodings to request if no encodings are specified in the connection
++ * settings and the VNC server appears to be on the same machine as guacd.
++ * Compressing and decompressing data that never leaves the machine takes far
++ * longer than copying it.
++ *
++ * NOTE: No other encodings may be listed here, regardless of order. TigerVNC
++ * interprets a preference for raw as having no preference, and will use any
++ * compressed encoding that it is offered.
++ */
++#define GUAC_VNC_LOCAL_ENCODINGS "raw copyrect"
++
++/**
++ * The maximum round trip time of the TCP connection to a VNC server that should
++ * be considered to be on the same machine, in microseconds.
++ */
++#define GUAC_VNC_LOCAL_MAX_RTT 100
++
++/**
++ * The minimum amount of image data that must be received in a single message
++ * for the time taken to be a useful measurement of throughput, in bytes.
++ */
++#define GUAC_VNC_UNCOMPRESSED_MIN_SAMPLE 262144
++
++/**
++ * The minimum acceptable throughput for uncompressed image data, in bytes per
++ * millisecond (equivalently: kilobytes per second). A busy but local VNC server
++ * using TLS has been observed to briefly drop to roughly 60000.
++ */
++#define GUAC_VNC_UNCOMPRESSED_MIN_THROUGHPUT 30000
++
++/**
++ * The number of consecutive updates that must be received too slowly before
++ * falling back to compressed encodings.
++ */
++#define GUAC_VNC_UNCOMPRESSED_MAX_SLOW_UPDATES 3
++
++/**
++ * The amount of time that a single uncompressed update may take before falling
++ * back to compressed encodings immediately, in milliseconds.
++ */
++#define GUAC_VNC_UNCOMPRESSED_MAX_DURATION 500
++
++/**
++ * Measures the speed at which uncompressed image data was received, falling
++ * back to compressed encodings if too slow. This handles cases where the VNC
++ * server is not actually local despite the TCP connection being so, such as
++ * SSH tunnels.
++ *
++ * @param client
++ *     The VNC client that just finished handling a message.
++ *
++ * @param duration
++ *     The time taken to receive and handle that message, in milliseconds.
++ */
++void guac_vnc_check_uncompressed(rfbClient* client, int duration);
++
+ /**
+  * Callback invoked by libVNCServer when all rectangles within a single
+  * FramebufferUpdate message have been fully processed. Signals the render
+diff --git a/src/protocols/vnc/settings.c b/src/protocols/vnc/settings.c
+index 5b7df0ba..60b24858 100644
+--- a/src/protocols/vnc/settings.c
++++ b/src/protocols/vnc/settings.c
+@@ -528,11 +528,11 @@ guac_vnc_settings* guac_vnc_parse_args(guac_user* user,
+                 IDX_DEST_PORT, 0);
+ #endif
+ 
+-    /* Set encodings if specified */
++    /* Set encodings if specified (otherwise, an appropriate set of encodings
++     * will be chosen when connecting) */
+     settings->encodings =
+         guac_user_parse_args_string(user, GUAC_VNC_CLIENT_ARGS, argv,
+-                IDX_ENCODINGS,
+-                "zrle ultra copyrect hextile zlib corre rre raw");
++                IDX_ENCODINGS, NULL);
+ 
+     /* Parse autoretry */
+     settings->retries =
+diff --git a/src/protocols/vnc/settings.h b/src/protocols/vnc/settings.h
+index f433df9b..7d6973bd 100644
+--- a/src/protocols/vnc/settings.h
++++ b/src/protocols/vnc/settings.h
+@@ -66,7 +66,8 @@ typedef struct guac_vnc_settings {
+     bool disable_display_resize;
+ 
+     /**
+-     * Space-separated list of encodings to use within the VNC session.
++     * Space-separated list of encodings to use within the VNC session, or NULL
++     * if encodings should be chosen based on the speed of the connection.
+      */
+     char* encodings;
+ 
+diff --git a/src/protocols/vnc/vnc.c b/src/protocols/vnc/vnc.c
+index 7a2f0bd4..4bdc495a 100644
+--- a/src/protocols/vnc/vnc.c
++++ b/src/protocols/vnc/vnc.c
+@@ -232,9 +232,20 @@ rfbClient* guac_vnc_get_client(guac_client* client) {
+     }
+ #endif
+ 
+-    /* Set encodings if provided */
++    /* Set encodings if provided (if not, these are chosen while connecting,
++     * once the speed of the connection is known) */
+     if (vnc_settings->encodings)
+         rfb_client->appData.encodingsString = strdup(vnc_settings->encodings);
++    else
++        rfb_client->appData.encodingsString = NULL;
++
++    /* If compression and display quality have been configured, set those (this
++     * must happen before connecting, as they are sent with the encodings) */
++    if (vnc_settings->compress_level >= 0 && vnc_settings->compress_level <= 9)
++        rfb_client->appData.compressLevel = vnc_settings->compress_level;
++
++    if (vnc_settings->quality_level >= 0 && vnc_settings->quality_level <= 9)
++        rfb_client->appData.qualityLevel = vnc_settings->quality_level;
+ 
+     /* Connect */
+     if (rfbInitClient(rfb_client, NULL, NULL))
+@@ -295,8 +306,14 @@ static rfbBool guac_vnc_handle_messages(guac_client* client) {
+ 
+     /* Actually handle messages (this may result in drawing to the
+      * guac_display, resizing the display buffer, etc.) */
++    guac_timestamp message_start = guac_timestamp_current();
+     rfbBool retval = HandleRFBServerMessage(rfb_client);
+ 
++    /* Stop requesting uncompressed updates if they turn out to be slow */
++    if (retval)
++        guac_vnc_check_uncompressed(rfb_client,
++                (int) (guac_timestamp_current() - message_start));
++
+     /* Use the buffer of libvncclient directly if it matches the guac_display
+      * format */
+     unsigned int vnc_bpp = rfb_client->format.bitsPerPixel / 8;
+@@ -601,13 +618,6 @@ void* guac_vnc_client_thread(void* data) {
+     guac_display_layer_set_lossless(guac_display_default_layer(vnc_client->display),
+             settings->lossless);
+ 
+-    /* If compression and display quality have been configured, set those. */
+-    if (settings->compress_level >= 0 && settings->compress_level <= 9)
+-        rfb_client->appData.compressLevel = settings->compress_level;
+-
+-    if (settings->quality_level >= 0 && settings->quality_level <= 9)
+-        rfb_client->appData.qualityLevel = settings->quality_level;
+-
+     /* If not read-only, set an appropriate cursor */
+     if (settings->read_only == 0) {
+         if (settings->remote_cursor)
+diff --git a/src/protocols/vnc/vnc.h b/src/protocols/vnc/vnc.h
+index a850a3ad..c357554e 100644
+--- a/src/protocols/vnc/vnc.h
++++ b/src/protocols/vnc/vnc.h
+@@ -97,6 +97,24 @@ typedef struct guac_vnc_client {
+      */
+     int copy_rect_used;
+ 
++    /**
++     * Whether graphical updates are currently requested uncompressed because
++     * the VNC server appears to be on the same machine as guacd.
++     */
++    int uncompressed;
++
++    /**
++     * The number of bytes of uncompressed image data received within the
++     * message currently being handled.
++     */
++    size_t uncompressed_bytes;
++
++    /**
++     * The number of consecutive, large, uncompressed updates that were received
++     * too slowly for lack of compression to be reasonable.
++     */
++    int uncompressed_slow_updates;
++
+     /**
+      * Whether the first FinishedFrameBufferUpdate callback has been logged.
+      */

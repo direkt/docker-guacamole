@@ -1,0 +1,43 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Michael Jumper <mjumper@apache.org>
+Date: Sat, 11 Jul 2026 23:45:39 -0700
+Subject: [PATCH] GUACAMOLE-2118: Automatically detach external layer buffers
+ when freeing layers.
+
+---
+ src/libguac/display-layer-list.c | 4 ++++
+ src/protocols/rdp/rdp.c          | 6 ------
+ 2 files changed, 4 insertions(+), 6 deletions(-)
+
+diff --git a/src/libguac/display-layer-list.c b/src/libguac/display-layer-list.c
+index 6e61dec8..867dcf04 100644
+--- a/src/libguac/display-layer-list.c
++++ b/src/libguac/display-layer-list.c
+@@ -315,6 +315,10 @@ void guac_display_remove_layer(guac_display_layer* display_layer) {
+     display_layer->pending_frame.prev = NULL;
+     display_layer->pending_frame.next = NULL;
+ 
++    /* Automatically detach any external buffer */
++    if (display_layer->pending_frame.buffer_is_external)
++        display_layer->pending_frame.buffer = NULL;
++
+     /* The layer is deliberately NOT unlinked from the last_frame list here, as
+      * full removal and release of memory is deferred until after frame flush */
+     display_layer->next_removed = display->pending_frame_removed_layers;
+diff --git a/src/protocols/rdp/rdp.c b/src/protocols/rdp/rdp.c
+index aad1763b..439648bd 100644
+--- a/src/protocols/rdp/rdp.c
++++ b/src/protocols/rdp/rdp.c
+@@ -674,12 +674,6 @@ static int guac_rdp_handle_connection(guac_client* client) {
+     guac_display_render_thread_destroy(rdp_client->render_thread);
+     rdp_client->render_thread = NULL;
+ 
+-    /* Remove reference to FreeRDP's GDI buffer so that it can be safely freed
+-     * prior to freeing the guac_display */
+-    guac_display_layer_raw_context* context = guac_display_layer_open_raw(default_layer);
+-    context->buffer = NULL;
+-    guac_display_layer_close_raw(default_layer, context);
+-
+     /* Ensure all background rendering processes are stopped before freeing
+      * underlying memory */
+     guac_display_stop(rdp_client->display);

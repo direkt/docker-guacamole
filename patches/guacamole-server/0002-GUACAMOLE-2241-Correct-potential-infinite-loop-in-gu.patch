@@ -1,0 +1,22 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Michael Jumper <mjumper@apache.org>
+Date: Fri, 13 Mar 2026 22:31:30 -0700
+Subject: [PATCH] GUACAMOLE-2241: Correct potential infinite loop in
+ guac_display_plan_create().
+
+---
+ src/libguac/display-plan.c | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/src/libguac/display-plan.c b/src/libguac/display-plan.c
+index 6cd726bb..13ee2d5c 100644
+--- a/src/libguac/display-plan.c
++++ b/src/libguac/display-plan.c
+@@ -156,6 +156,7 @@ guac_display_plan* PFW_LFR_guac_display_plan_create(guac_display* display) {
+          * is freed) */
+         if (current->pending_frame.buffer == NULL) {
+             GUAC_ASSERT(current->pending_frame.buffer_is_external);
++            current = current->pending_frame.next;
+             continue;
+         }
+ 

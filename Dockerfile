@@ -65,10 +65,17 @@ ARG GUAC_VER
 
 WORKDIR /build
 
+# Fixes from upstream that are not in a release yet, and changes that make VNC
+# faster and sharper. This fails the build if a patch no longer applies cleanly
+# to a new Guacamole version. HAVE_PRCTL is what configure would detect if 0001
+# were able to change it without regenerating the script
+COPY patches/guacamole-server /patches
+
 RUN curl -fsSLO "https://archive.apache.org/dist/guacamole/${GUAC_VER}/source/guacamole-server-${GUAC_VER}.tar.gz" \
  && tar -xzf guacamole-server-${GUAC_VER}.tar.gz \
  && cd guacamole-server-${GUAC_VER} \
- && export LDFLAGS="-lrt" \
+ && for p in /patches/*.patch; do echo "$p"; patch -p1 --fuzz=0 --no-backup-if-mismatch < "$p" || exit 1; done \
+ && export LDFLAGS="-lrt" CPPFLAGS="-DHAVE_PRCTL=1" \
  && ./configure --enable-allow-freerdp-snapshots \
  && make -j$(getconf _NPROCESSORS_ONLN) \
  && make install DESTDIR=/out

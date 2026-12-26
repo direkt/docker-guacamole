@@ -1,0 +1,489 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: direkt <direkt@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 10:43:51 -0800
+Subject: [PATCH] Replace lossy regions with lossless copies once they stop
+ changing
+
+Regions sent as WebP or JPEG while changing quickly otherwise remain blurry
+until something else happens to be drawn there.
+---
+ src/libguac/display-flush.c         |   1 +
+ src/libguac/display-plan-combine.c  |   5 +
+ src/libguac/display-plan-search.c   |   4 +-
+ src/libguac/display-plan.c          | 195 +++++++++++++++++++++++++++-
+ src/libguac/display-plan.h          |  35 +++++
+ src/libguac/display-priv.h          |  30 +++++
+ src/libguac/display-render-thread.c |  75 +++++++++++
+ 7 files changed, 343 insertions(+), 2 deletions(-)
+
+diff --git a/src/libguac/display-flush.c b/src/libguac/display-flush.c
+index aef8208d..2ca208a7 100644
+--- a/src/libguac/display-flush.c
++++ b/src/libguac/display-flush.c
+@@ -362,6 +362,7 @@ void guac_display_end_multiple_frames(guac_display* display, int frames) {
+         GUAC_DISPLAY_PLAN_BEGIN_PHASE();
+         PFW_guac_display_plan_combine_horizontally(plan);
+         PFW_guac_display_plan_combine_vertically(plan);
++        PFW_guac_display_plan_track_lossy(plan);
+         GUAC_DISPLAY_PLAN_END_PHASE(display, "combine", 4, 5);
+ 
+     }
+diff --git a/src/libguac/display-plan-combine.c b/src/libguac/display-plan-combine.c
+index 1bc92a91..5c968c61 100644
+--- a/src/libguac/display-plan-combine.c
++++ b/src/libguac/display-plan-combine.c
+@@ -122,6 +122,11 @@ static int guac_display_plan_should_combine(const guac_display_plan_operation* o
+             || op_b->type == GUAC_DISPLAY_PLAN_OPERATION_NOP)
+         return 0;
+ 
++    /* Lossless refinement must be kept separate from actual changes, which may
++     * be lossy, and is best encoded in parallel */
++    if (op_a->refinement || op_b->refinement)
++        return 0;
++
+     /* Operations can only be combined within the same layer */
+     if (op_a->layer != op_b->layer)
+         return 0;
+diff --git a/src/libguac/display-plan-search.c b/src/libguac/display-plan-search.c
+index 0d4c241b..3fc86b3d 100644
+--- a/src/libguac/display-plan-search.c
++++ b/src/libguac/display-plan-search.c
+@@ -253,7 +253,9 @@ void PFR_guac_display_plan_index_dirty_cells(guac_display_plan* plan) {
+     guac_display_plan_operation* op = plan->ops;
+     for (int i = 0; i < plan->length; i++) {
+ 
+-        if (op->type == GUAC_DISPLAY_PLAN_OPERATION_IMG) {
++        /* Never replace refinement with copies (the client-side source would be
++         * the same lossy data that is being replaced) */
++        if (op->type == GUAC_DISPLAY_PLAN_OPERATION_IMG && !op->refinement) {
+ 
+             guac_display_layer* layer = op->layer;
+ 
+diff --git a/src/libguac/display-plan.c b/src/libguac/display-plan.c
+index 13ee2d5c..9b252498 100644
+--- a/src/libguac/display-plan.c
++++ b/src/libguac/display-plan.c
+@@ -140,6 +140,176 @@ static size_t guac_display_memcmp(const uint32_t* restrict buffer_a,
+ 
+ }
+ 
++/**
++ * Marks unchanged cells of the given layer that were previously sent using
++ * lossy compression as dirty, such that they will be sent again. Cells that
++ * have been modified too recently are skipped, as they will likely be modified
++ * again.
++ *
++ * @param layer
++ *     The layer whose cells should be marked.
++ *
++ * @param now
++ *     The timestamp of the current frame.
++ *
++ * @param remaining
++ *     The number of cells that may still be marked within the current frame.
++ *     This value will be updated to reflect the number of cells marked.
++ *
++ * @return
++ *     The number of cells marked, each requiring one operation.
++ */
++static size_t PFW_guac_display_layer_mark_refinement(guac_display_layer* layer,
++        guac_timestamp now, int* remaining) {
++
++    size_t count = 0;
++
++    guac_rect layer_bounds;
++    guac_rect_init(&layer_bounds, 0, 0, layer->pending_frame.width, layer->pending_frame.height);
++
++    guac_display_layer_cell* cell = layer->pending_frame_cells;
++    for (int y = 0; y < layer->pending_frame_cells_height; y++) {
++        for (int x = 0; x < layer->pending_frame_cells_width; x++, cell++) {
++
++            if (!cell->lossy)
++                continue;
++
++            /* There is more to do, whether now or later */
++            layer->display->refinement_pending = 1;
++
++            if (*remaining <= 0)
++                return count;
++
++            if (cell->dirty_size || now - cell->last_frame < GUAC_DISPLAY_REFINEMENT_DELAY)
++                continue;
++
++            guac_rect_init(&cell->dirty, x * GUAC_DISPLAY_CELL_SIZE, y * GUAC_DISPLAY_CELL_SIZE,
++                    GUAC_DISPLAY_CELL_SIZE, GUAC_DISPLAY_CELL_SIZE);
++            guac_rect_constrain(&cell->dirty, &layer_bounds);
++
++            cell->dirty_size = (size_t) guac_rect_width(&cell->dirty) * guac_rect_height(&cell->dirty);
++            if (!cell->dirty_size) {
++                cell->lossy = 0;
++                continue;
++            }
++
++            cell->refinement = 1;
++            guac_rect_extend(&layer->pending_frame.dirty, &cell->dirty);
++            (*remaining)--;
++            count++;
++
++        }
++    }
++
++    return count;
++
++}
++
++/**
++ * Returns whether any cell that intersects the given rectangle was last sent
++ * using lossy compression.
++ *
++ * @param layer
++ *     The layer to check.
++ *
++ * @param rect
++ *     The region of the layer to check.
++ *
++ * @return
++ *     Non-zero if any part of the region may be lossy, zero otherwise.
++ */
++static int PFR_guac_display_layer_is_lossy(const guac_display_layer* layer, const guac_rect* rect) {
++
++    for (int y = rect->top / GUAC_DISPLAY_CELL_SIZE;
++            y < GUAC_DISPLAY_CELL_DIMENSION(rect->bottom) && y < layer->pending_frame_cells_height; y++) {
++        for (int x = rect->left / GUAC_DISPLAY_CELL_SIZE;
++                x < GUAC_DISPLAY_CELL_DIMENSION(rect->right) && x < layer->pending_frame_cells_width; x++) {
++            if (layer->pending_frame_cells[(size_t) y * layer->pending_frame_cells_width + x].lossy)
++                return 1;
++        }
++    }
++
++    return 0;
++
++}
++
++void PFW_guac_display_plan_track_lossy(guac_display_plan* plan) {
++
++    guac_display* display = plan->display;
++
++    /* Determine which operations are lossy, based on the state of all cells
++     * before any of those operations are applied */
++    for (size_t i = 0; i < plan->length; i++) {
++
++        guac_display_plan_operation* op = &plan->ops[i];
++        op->lossy = 0;
++
++        /* Images may be lossy if updated frequently (the worker threads may
++         * still decide that PNG is the better choice) */
++        if (op->type == GUAC_DISPLAY_PLAN_OPERATION_IMG)
++            op->lossy = !op->layer->pending_frame.lossless
++                && op->current_frame - op->last_frame <= 1000 / GUAC_DISPLAY_JPEG_FRAMERATE;
++
++        /* Copies are exactly as lossy as their source */
++        else if (op->type == GUAC_DISPLAY_PLAN_OPERATION_COPY) {
++            guac_display_layer* current = display->pending_frame.layers;
++            while (current != NULL) {
++                if (current->last_frame_buffer == op->src.layer_rect.layer)
++                    op->lossy |= PFR_guac_display_layer_is_lossy(current, &op->src.layer_rect.rect);
++                current = current->pending_frame.next;
++            }
++        }
++
++    }
++
++    /* Update all affected cells */
++    for (size_t i = 0; i < plan->length; i++) {
++
++        guac_display_plan_operation* op = &plan->ops[i];
++        guac_display_layer* layer = op->layer;
++
++        /* Refinement is limited to opaque layers, as these can simply be drawn
++         * over */
++        if (op->type == GUAC_DISPLAY_PLAN_OPERATION_NOP || !layer->opaque)
++            continue;
++
++        for (int y = op->dest.top / GUAC_DISPLAY_CELL_SIZE;
++                y < GUAC_DISPLAY_CELL_DIMENSION(op->dest.bottom) && y < layer->pending_frame_cells_height; y++) {
++            for (int x = op->dest.left / GUAC_DISPLAY_CELL_SIZE;
++                    x < GUAC_DISPLAY_CELL_DIMENSION(op->dest.right) && x < layer->pending_frame_cells_width; x++) {
++
++                guac_display_layer_cell* cell = &layer->pending_frame_cells[
++                    (size_t) y * layer->pending_frame_cells_width + x];
++
++                if (op->lossy) {
++                    cell->lossy = 1;
++                    display->refinement_pending = 1;
++                }
++
++                /* A cell is no longer lossy only if replaced entirely */
++                else {
++
++                    int right = (x + 1) * GUAC_DISPLAY_CELL_SIZE;
++                    if (right > layer->pending_frame.width)
++                        right = layer->pending_frame.width;
++
++                    int bottom = (y + 1) * GUAC_DISPLAY_CELL_SIZE;
++                    if (bottom > layer->pending_frame.height)
++                        bottom = layer->pending_frame.height;
++
++                    if (op->dest.left <= x * GUAC_DISPLAY_CELL_SIZE && op->dest.right >= right
++                            && op->dest.top <= y * GUAC_DISPLAY_CELL_SIZE && op->dest.bottom >= bottom)
++                        cell->lossy = 0;
++
++                }
++
++            }
++        }
++
++    }
++
++}
++
+ guac_display_plan* PFW_LFR_guac_display_plan_create(guac_display* display) {
+ 
+     guac_display_layer* current;
+@@ -299,6 +469,20 @@ guac_display_plan* PFW_LFR_guac_display_plan_create(guac_display* display) {
+ 
+     }
+ 
++    /* Replace lossy copies of unchanged regions if there is time to do so */
++    if (display->refinement_allowed && display->refinement_pending) {
++
++        int remaining = GUAC_DISPLAY_REFINEMENT_MAX_CELLS;
++        display->refinement_pending = 0;
++
++        for (current = display->pending_frame.layers; current != NULL;
++                current = current->pending_frame.next) {
++            if (current->opaque && current->pending_frame.buffer != NULL)
++                op_count += PFW_guac_display_layer_mark_refinement(current, frame_end, &remaining);
++        }
++
++    }
++
+     /* If no layer has been modified, there's no need to create a plan */
+     if (!op_count)
+         return NULL;
+@@ -338,7 +522,16 @@ guac_display_plan* PFW_LFR_guac_display_plan_create(guac_display* display) {
+ 
+                     cell->related_op = current_op;
+                     cell->dirty_size = 0;
+-                    cell->last_frame = frame_end;
++
++                    /* Refinement is not a change and does not affect framerate
++                     * (the lack of any recent frame ensures use of PNG) */
++                    current_op->refinement = cell->refinement;
++                    if (cell->refinement) {
++                        current_op->last_frame = 0;
++                        cell->refinement = 0;
++                    }
++                    else
++                        cell->last_frame = frame_end;
+ 
+                     current_op++;
+                     added_ops++;
+diff --git a/src/libguac/display-plan.h b/src/libguac/display-plan.h
+index d39d3958..4a783bb8 100644
+--- a/src/libguac/display-plan.h
++++ b/src/libguac/display-plan.h
+@@ -76,6 +76,19 @@
+  */
+ #define GUAC_DISPLAY_JPEG_FRAMERATE 3
+ 
++/**
++ * The amount of time that a region must remain unchanged before a lossy copy of
++ * that region is replaced with a lossless copy, in milliseconds.
++ */
++#define GUAC_DISPLAY_REFINEMENT_DELAY 400
++
++/**
++ * The maximum number of cells to replace with lossless copies in any one frame.
++ * This is intentionally low such that refinement does not noticeably delay any
++ * actual updates that follow.
++ */
++#define GUAC_DISPLAY_REFINEMENT_MAX_CELLS 32
++
+ /**
+  * Minimum JPEG bitmap size (area). If the bitmap is smaller than this threshold,
+  * it should be compressed as a PNG image to avoid the JPEG compression tax.
+@@ -221,6 +234,18 @@ typedef struct guac_display_plan_operation {
+ 
+     } src;
+ 
++    /**
++     * Whether this operation does not represent a change, but rather replaces
++     * a lossy copy of the same image data with a lossless copy.
++     */
++    int refinement;
++
++    /**
++     * Whether the result of this operation may not exactly match the intended
++     * image data due to lossy compression.
++     */
++    int lossy;
++
+ } guac_display_plan_operation;
+ 
+ /**
+@@ -318,6 +343,16 @@ typedef struct guac_display_plan {
+  */
+ guac_display_plan* PFW_LFR_guac_display_plan_create(guac_display* display);
+ 
++/**
++ * Updates the record of which cells were sent using lossy compression to
++ * reflect the final set of operations within the given plan. This must be
++ * called after all optimization passes, and prior to applying the plan.
++ *
++ * @param plan
++ *     The plan to use to update the state of all cells.
++ */
++void PFW_guac_display_plan_track_lossy(guac_display_plan* plan);
++
+ /**
+  * Frees all memory associated with the given guac_display_plan.
+  *
+diff --git a/src/libguac/display-priv.h b/src/libguac/display-priv.h
+index 5980a861..b5f1cde2 100644
+--- a/src/libguac/display-priv.h
++++ b/src/libguac/display-priv.h
+@@ -332,6 +332,18 @@ typedef struct guac_display_layer_cell {
+      */
+     guac_timestamp last_frame;
+ 
++    /**
++     * Whether any part of this cell may have last been sent to connected users
++     * using lossy compression.
++     */
++    int lossy;
++
++    /**
++     * Whether this cell is marked as dirty only so that it will be replaced
++     * with a lossless copy, not because it has changed.
++     */
++    int refinement;
++
+     /**
+      * The region of this cell that has been modified since the last frame was
+      * flushed. If the cell has not been modified at all, this will be an empty
+@@ -750,6 +762,24 @@ struct guac_display {
+      */
+     int pending_frame_dirty_excluding_mouse;
+ 
++    /**
++     * Whether the next frame may additionally contain lossless copies of
++     * unchanged regions that were previously sent using lossy compression.
++     *
++     * IMPORTANT: The display-level pending_frame.lock MUST be acquired before
++     * modifying or reading this member.
++     */
++    int refinement_allowed;
++
++    /**
++     * Whether there may be regions that have been sent using lossy compression
++     * and not yet replaced with a lossless copy.
++     *
++     * IMPORTANT: The display-level pending_frame.lock MUST be acquired before
++     * modifying or reading this member.
++     */
++    int refinement_pending;
++
+     /**
+      * The head of the list of layers that have been removed from the pending
+      * frame but cannot be freed until the frame is flushed. This list is
+diff --git a/src/libguac/display-render-thread.c b/src/libguac/display-render-thread.c
+index 708ef8bc..fba737e5 100644
+--- a/src/libguac/display-render-thread.c
++++ b/src/libguac/display-render-thread.c
+@@ -24,6 +24,7 @@
+ #include "guacamole/flag.h"
+ #include "guacamole/mem.h"
+ #include "guacamole/timestamp.h"
++#include "guacamole/user.h"
+ 
+ /**
+  * The maximum duration of a frame in milliseconds. This ensures we at least
+@@ -45,6 +46,63 @@
+  */
+ #define GUAC_DISPLAY_RENDER_THREAD_MIN_FRAME_DURATION 10
+ 
++/**
++ * How frequently to check whether lossy regions can be replaced with lossless
++ * copies while the display is otherwise idle, in milliseconds.
++ */
++#define GUAC_DISPLAY_RENDER_THREAD_REFINEMENT_INTERVAL 50
++
++/**
++ * Callback for guac_client_foreach_user() which tests whether a user has yet
++ * to acknowledge the most recent frame.
++ *
++ * @param user
++ *     The user to test.
++ *
++ * @param data
++ *     A pointer to an int that should be set to non-zero if the user has yet
++ *     to acknowledge the most recent frame.
++ *
++ * @return
++ *     Always NULL.
++ */
++static void* guac_display_render_thread_check_user(guac_user* user, void* data) {
++
++    if (user->last_received_timestamp < user->client->last_sent_timestamp)
++        *((int*) data) = 1;
++
++    return NULL;
++
++}
++
++/**
++ * Updates whether the next frame may include lossless copies of regions
++ * previously sent using lossy compression. This is allowed only while all users
++ * are keeping up, such that slower connections are used exclusively for actual
++ * changes.
++ *
++ * @param display
++ *     The display to update.
++ *
++ * @return
++ *     Non-zero if there may be regions that need lossless copies, regardless
++ *     of whether it is currently possible to send them, zero otherwise.
++ */
++static int guac_display_render_thread_update_refinement(guac_display* display) {
++
++    int waiting_for_users = 0;
++    guac_client_foreach_user(display->client, guac_display_render_thread_check_user,
++            &waiting_for_users);
++
++    guac_rwlock_acquire_write_lock(&display->pending_frame.lock);
++    display->refinement_allowed = !waiting_for_users;
++    int pending = display->refinement_pending;
++    guac_rwlock_release_lock(&display->pending_frame.lock);
++
++    return pending;
++
++}
++
+ /**
+  * The start routine for the display render thread, consisting of a single
+  * render loop. The render loop will proceed until signalled to stop,
+@@ -70,6 +128,23 @@ static void* guac_display_render_loop(void* data) {
+ 
+         guac_display_render_thread_cursor_state cursor_state = render_thread->cursor_state;
+ 
++        /* Use any idle time to replace lossy regions with lossless copies */
++        while (guac_display_render_thread_update_refinement(display)) {
++
++            if (guac_flag_timedwait_and_lock(&render_thread->state,
++                      GUAC_DISPLAY_RENDER_THREAD_STATE_STOPPING
++                    | GUAC_DISPLAY_RENDER_THREAD_STATE_FRAME_READY
++                    | GUAC_DISPLAY_RENDER_THREAD_STATE_FRAME_MODIFIED,
++                    GUAC_DISPLAY_RENDER_THREAD_REFINEMENT_INTERVAL)) {
++                guac_flag_unlock(&render_thread->state);
++                break;
++            }
++
++            guac_display_render_thread_update_refinement(display);
++            guac_display_end_multiple_frames(display, 0);
++
++        }
++
+         /* Wait indefinitely for any change to the frame state */
+         guac_flag_wait_and_lock(&render_thread->state,
+                   GUAC_DISPLAY_RENDER_THREAD_STATE_STOPPING

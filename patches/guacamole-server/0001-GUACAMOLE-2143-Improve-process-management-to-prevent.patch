@@ -1,0 +1,102 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Stephen Schiffli <sschiffli@keepersecurity.com>
+Date: Fri, 26 Sep 2025 10:11:07 -0700
+Subject: [PATCH] GUACAMOLE-2143: Improve process management to prevent zombie
+ process accumulation
+
+---
+ src/guacd/daemon.c | 17 ++++++++++++++---
+ src/guacd/proc.c   | 10 +++++-----
+ 2 files changed, 19 insertions(+), 8 deletions(-)
+
+diff --git a/src/guacd/daemon.c b/src/guacd/daemon.c
+index 378faffd..251d348f 100644
+--- a/src/guacd/daemon.c
++++ b/src/guacd/daemon.c
+@@ -43,6 +43,9 @@
+ #include <stdlib.h>
+ #include <string.h>
+ #include <syslog.h>
++#ifdef HAVE_PRCTL
++#include <sys/prctl.h>
++#endif
+ #include <sys/socket.h>
+ #include <sys/stat.h>
+ #include <sys/types.h>
+@@ -133,7 +136,7 @@ static int daemonize() {
+ 
+     /* Change to root directory */
+     if (chdir(GUACD_ROOT) < 0) {
+-        guacd_log(GUAC_LOG_ERROR, 
++        guacd_log(GUAC_LOG_ERROR,
+                 "Unable to change working directory to "
+                 GUACD_ROOT);
+         return 1;
+@@ -145,7 +148,7 @@ static int daemonize() {
+     || redirect_fd(STDOUT_FILENO, O_WRONLY)
+     || redirect_fd(STDERR_FILENO, O_WRONLY)) {
+ 
+-        guacd_log(GUAC_LOG_ERROR, 
++        guacd_log(GUAC_LOG_ERROR,
+                 "Unable to redirect standard file descriptors to "
+                 GUACD_DEV_NULL);
+         return 1;
+@@ -482,7 +485,7 @@ int main(int argc, char* argv[]) {
+             fprintf(pidf, "%d\n", getpid());
+             fclose(pidf);
+         }
+-        
++
+         /* Fail if could not write PID file*/
+         else {
+             guacd_log(GUAC_LOG_ERROR, "Could not write PID file: %s", strerror(errno));
+@@ -508,6 +511,14 @@ int main(int argc, char* argv[]) {
+     sigaction(SIGINT, &signal_stop_action, NULL);
+     sigaction(SIGTERM, &signal_stop_action, NULL);
+ 
++#ifdef HAVE_PRCTL
++    /* Adopt any orphan processes from clients so we can properly terminate and reap */
++    prctl(PR_SET_CHILD_SUBREAPER, 1);
++#else
++    guacd_log(GUAC_LOG_INFO, "prctl not available on this platform. "
++            "Orphan child processes may pile up in the process table.");
++#endif
++
+     /* Log listening status */
+     guacd_log(GUAC_LOG_INFO, "Listening on host %s, port %s", bound_address, bound_port);
+ 
+diff --git a/src/guacd/proc.c b/src/guacd/proc.c
+index 986d3596..2c387128 100644
+--- a/src/guacd/proc.c
++++ b/src/guacd/proc.c
+@@ -325,8 +325,8 @@ static void signal_stop_handler(int signal) {
+ static void guacd_exec_proc(guacd_proc* proc, const char* protocol) {
+ 
+     int result = 1;
+-   
+-    /* Set process group ID to match PID */ 
++
++    /* Set process group ID to match PID */
+     if (setpgid(0, 0)) {
+         guacd_log(GUAC_LOG_ERROR, "Cannot set PGID for connection process: %s",
+                 strerror(errno));
+@@ -371,7 +371,7 @@ static void guacd_exec_proc(guacd_proc* proc, const char* protocol) {
+         owner = 0;
+ 
+     }
+-    
++
+ cleanup_client:
+ 
+     /* Request client to stop/disconnect */
+@@ -496,8 +496,8 @@ guacd_proc* guacd_create_proc(const char* protocol) {
+  */
+ static void guacd_proc_kill(guacd_proc* proc) {
+ 
+-    /* Request orderly termination of process */
+-    if (kill(proc->pid, SIGTERM))
++    /* Request orderly termination of process group */
++    if (kill(-proc->pid, SIGTERM))
+         guacd_log(GUAC_LOG_DEBUG, "Unable to request termination of "
+                 "client process: %s ", strerror(errno));
+ 

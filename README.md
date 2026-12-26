@@ -73,6 +73,10 @@ You should only enable the extensions you require, if an extensions is not confi
 This image differs from a stock Guacamole install in a few ways:
 
 * The PostgreSQL extension carries a [small patch](patches) so that listing connections and users no longer reads the entire connection and login history. On volumes created by an older image, the extension in `/config/guacamole/extensions` is replaced with the patched one at startup.
+* guacd carries [patches](patches/guacamole-server) for its display code and VNC support. `0001` to `0013` are fixes from upstream that are not in a release yet, the rest are specific to this image:
+  * Frames are sent as soon as the VNC server has finished them, rather than after a fixed 10 ms wait.
+  * If the VNC server runs on the same machine as the container, updates are requested uncompressed. Compressing them would otherwise limit how many frames per second the VNC server can produce. This is decided by the round trip time, and guacd logs its choice. Set the `encodings` parameter of the connection to override it, for example to `zrle copyrect`.
+  * Parts of the screen that were sent with lossy compression while moving are replaced with exact copies once they are still for 0.4 seconds.
 * Tomcat compresses responses. If a reverse proxy in front of the container already does so, nothing changes for the browser.
 * The image contains runtime libraries only. Compilers and headers are in the separate `base` image, which is only used to build this one.
 

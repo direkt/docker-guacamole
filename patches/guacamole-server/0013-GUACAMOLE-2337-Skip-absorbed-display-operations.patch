@@ -1,0 +1,27 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: John Tsui <110079544+JohnXu22786@users.noreply.github.com>
+Date: Sat, 3 Oct 2026 16:00:10 +0800
+Subject: [PATCH] GUACAMOLE-2337: Skip absorbed display operations
+
+Avoid unnecessarily expanding display update regions when a cell retains a reference to an operation already absorbed into another operation.
+---
+ src/libguac/display-plan-combine.c | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/src/libguac/display-plan-combine.c b/src/libguac/display-plan-combine.c
+index 5e663c20..1bc92a91 100644
+--- a/src/libguac/display-plan-combine.c
++++ b/src/libguac/display-plan-combine.c
+@@ -116,6 +116,12 @@ static int guac_display_plan_has_common_edge(const guac_display_plan_operation*
+ static int guac_display_plan_should_combine(const guac_display_plan_operation* op_a,
+         const guac_display_plan_operation* op_b) {
+ 
++    /* A NOP has already been absorbed into another operation. Some cells may
++     * still reference it, so it must not be considered for another merge. */
++    if (op_a->type == GUAC_DISPLAY_PLAN_OPERATION_NOP
++            || op_b->type == GUAC_DISPLAY_PLAN_OPERATION_NOP)
++        return 0;
++
+     /* Operations can only be combined within the same layer */
+     if (op_a->layer != op_b->layer)
+         return 0;

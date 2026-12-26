@@ -1,0 +1,53 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: direkt <direkt@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 10:43:51 -0800
+Subject: [PATCH] Do not delay frames that are known to be complete
+
+The render thread always slept for at least 10ms per frame, even if the VNC
+server had already marked the frame as complete.
+---
+ src/libguac/display-render-thread.c | 20 ++++++++++++--------
+ 1 file changed, 12 insertions(+), 8 deletions(-)
+
+diff --git a/src/libguac/display-render-thread.c b/src/libguac/display-render-thread.c
+index 345ffb44..708ef8bc 100644
+--- a/src/libguac/display-render-thread.c
++++ b/src/libguac/display-render-thread.c
+@@ -121,15 +121,9 @@ static void* guac_display_render_loop(void* data) {
+             int processing_lag = guac_client_get_processing_lag(client);
+             int required_wait = processing_lag - time_since_last_frame;
+ 
+-            /* Do not exceed a reasonable maximum framerate without an
+-             * explicit frame boundary terminating the frame early */
+-            int minimum_wait = GUAC_DISPLAY_RENDER_THREAD_MIN_FRAME_DURATION - frame_duration;
+-            if (minimum_wait > required_wait)
+-                required_wait = minimum_wait;
+-
+             /* Ensure we don't wait without bound when compensating for
+              * client-side processing delays */
+-            else if (required_wait > GUAC_DISPLAY_MAX_LAG_COMPENSATION)
++            if (required_wait > GUAC_DISPLAY_MAX_LAG_COMPENSATION)
+                 required_wait = GUAC_DISPLAY_MAX_LAG_COMPENSATION;
+ 
+             /* Wait for client to catch up, if necessary. Note that we don't do
+@@ -142,9 +136,19 @@ static void* guac_display_render_loop(void* data) {
+                 guac_timestamp_msleep(required_wait);
+             }
+ 
++            /* Do not exceed a reasonable maximum framerate without an
++             * explicit frame boundary. If there is an explicit boundary, the
++             * frame is known to be complete and any further wait would only
++             * add latency. */
++            int minimum_wait = GUAC_DISPLAY_RENDER_THREAD_MIN_FRAME_DURATION
++                - (int) (guac_timestamp_current() - frame_start);
++            if (minimum_wait < 0)
++                minimum_wait = 0;
++
+             /* Use explicit frame boundaries whenever available */
+             if (guac_flag_timedwait_and_lock(&render_thread->state,
+-                        GUAC_DISPLAY_RENDER_THREAD_STATE_FRAME_READY, 0)) {
++                          GUAC_DISPLAY_RENDER_THREAD_STATE_FRAME_READY
++                        | GUAC_DISPLAY_RENDER_THREAD_STATE_STOPPING, minimum_wait)) {
+ 
+                 rendered_frames += render_thread->frames;
+                 render_thread->frames = 0;
