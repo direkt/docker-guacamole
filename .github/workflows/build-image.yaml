@@ -1,6 +1,7 @@
 name: build-image
 
-# Builds one Dockerfile for linux/amd64 and publishes it
+# Builds one Dockerfile for linux/amd64, optionally tests it, and publishes it.
+# Permissions are those of the calling job: publishing needs "packages: write"
 
 on:
   workflow_call:
@@ -13,23 +14,48 @@ on:
         description: Tag to publish
         required: true
         type: string
+      test:
+        description: Run the test suite, and publish only if it passes
+        type: boolean
+        default: false
+      push:
+        description: Publish the image
+        type: boolean
+        default: true
 
 jobs:
   build:
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      packages: write
     steps:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
+      - name: Checkout
+        if: inputs.test
+        uses: actions/checkout@v7
+      - name: Build for testing
+        if: inputs.test
+        uses: docker/build-push-action@v7
+        with:
+          load: true
+          file: ${{ inputs.file }}
+          tags: guacamole:test
+          platforms: linux/amd64
+          cache-from: type=gha,scope=${{ inputs.tag }}-amd64
+      - name: Test
+        if: inputs.test
+        run: tests/run.sh --durations=10
+        env:
+          GUAC_IMAGE: guacamole:test
       - name: Login to GitHub Container Registry
+        if: inputs.push
         uses: docker/login-action@v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      # Everything was just built if there were tests, so this only publishes
       - name: Build and push
+        if: inputs.push
         uses: docker/build-push-action@v7
         with:
           push: true

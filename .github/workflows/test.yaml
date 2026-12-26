@@ -1,0 +1,26 @@
+name: test
+
+# Tests changes that build-latest does not already test before publishing
+
+on:
+  workflow_dispatch:
+  pull_request:
+  push:
+    paths:
+      - 'tests/**'
+      - 'README.md'
+      - 'docker-compose.yaml'
+      - '.github/workflows/**'
+    branches:
+      - 'master'
+
+jobs:
+  docker:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/build-image.yaml
+    with:
+      file: Dockerfile
+      tag: latest
+      test: true
+      push: false

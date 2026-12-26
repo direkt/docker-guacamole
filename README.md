@@ -80,6 +80,16 @@ This image differs from a stock Guacamole install in a few ways:
 * Tomcat compresses responses. If a reverse proxy in front of the container already does so, nothing changes for the browser.
 * The image contains runtime libraries only. Compilers and headers are in the separate `base` image, which is only used to build this one.
 
+## Tests
+
+```shell
+tests/run.sh
+```
+
+This builds the image and tests it, which needs Docker and Python 3 with `venv`. It covers the contents of the image, starting, stopping and upgrading, extensions, the REST API, and sessions on real SSH, telnet, RDP and VNC servers. The [patches](patches) are tested by comparing what the browser would show to the screen of a scripted VNC server, pixel by pixel.
+
+Arguments are passed on to pytest, for example `-k vnc` or `-m 'not upgrade'` to avoid downloading an older image. Set `GUAC_IMAGE` to test an existing image. A new `latest` image is only published if all tests pass.
+
 ## Default User
 
 The default username is `guacadmin` with password `guacadmin`.
