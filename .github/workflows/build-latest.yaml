@@ -6,6 +6,7 @@ on:
     paths:
       - 'Dockerfile'
       - 'root/**'
+      - 'patches/**'
     branches:
       - 'master'
   # Rebuild on top of a freshly published base image
