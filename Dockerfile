@@ -1,10 +1,13 @@
 ARG BASE_IMAGE=ghcr.io/direkt/guacamole:base
-
-# Fetch these files in parallel, while guacamole-server compiles
-FROM buildpack-deps:noble-curl AS downloads
-
-# Keep in sync with GUAC_VER in Dockerfile.base
 ARG GUAC_VER=1.6.0
+
+# Fetch and prepare these files in parallel, while guacamole-server compiles
+FROM buildpack-deps:noble-curl AS downloads
+ARG GUAC_VER
+
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends patch unzip zip \
+ && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /downloads
 
@@ -25,7 +28,6 @@ RUN set -eu; \
 RUN set -eux; \
   for f in *.tar.gz; do tar -xzf "$f" --no-same-owner; done; \
   mkdir -p /out/guacamole/lib /out/guacamole/extensions /out/guacamole/extensions-available; \
-  mv "guacamole-${GUAC_VER}.war" /out/ROOT.war; \
   mv postgresql.jar /out/guacamole/lib/postgresql-42.1.4.jar; \
   cp "guacamole-auth-jdbc-${GUAC_VER}/postgresql/guacamole-auth-jdbc-postgresql-${GUAC_VER}.jar" /out/guacamole/extensions/; \
   cp -R "guacamole-auth-jdbc-${GUAC_VER}/postgresql/schema" /out/guacamole/; \
@@ -37,36 +39,113 @@ RUN set -eux; \
     cp "guacamole-${i}-${GUAC_VER}/guacamole-${i}-${GUAC_VER}.jar" /out/guacamole/extensions-available/; \
   done
 
-FROM ${BASE_IMAGE}
+# Unpack the web app now rather than on every container's first start, and store
+# compressed copies of its static files, which tomcat serves as they are
+RUN set -eu; \
+  mkdir -p /out/ROOT; \
+  unzip -q "guacamole-${GUAC_VER}.war" -d /out/ROOT; \
+  find /out/ROOT -path /out/ROOT/WEB-INF -prune -o -type f \( -name '*.js' -o -name '*.css' \) -exec gzip -9 -n -k {} +
 
-WORKDIR ${GUACAMOLE_HOME}
+# Patch the queries in the postgres extension. This fails the build if a patch
+# no longer applies cleanly to a new Guacamole version
+COPY patches /patches
+RUN set -eux; \
+  jar="/out/guacamole/extensions/guacamole-auth-jdbc-postgresql-${GUAC_VER}.jar"; \
+  mkdir /tmp/jar; cd /tmp/jar; \
+  for p in /patches/*.patch; do \
+    files="$(sed -n 's|^+++ b/||p' "$p")"; \
+    unzip -qo "$jar" $files; \
+    patch -p1 --fuzz=0 --no-backup-if-mismatch < "$p"; \
+    zip -q "$jar" $files; \
+  done
 
-# Link FreeRDP to where guac expects it to be
-RUN ln -s /usr/local/lib/freerdp /usr/lib/x86_64-linux-gnu/freerdp || exit 0
+# Compile guacamole-server on the base image, which has the build dependencies
+FROM ${BASE_IMAGE} AS server
+ARG GUAC_VER
 
-# Install guacamole-server
+WORKDIR /build
 
-RUN curl -SLO "https://archive.apache.org/dist/guacamole/${GUAC_VER}/source/guacamole-server-${GUAC_VER}.tar.gz" \
+RUN curl -fsSLO "https://archive.apache.org/dist/guacamole/${GUAC_VER}/source/guacamole-server-${GUAC_VER}.tar.gz" \
  && tar -xzf guacamole-server-${GUAC_VER}.tar.gz \
  && cd guacamole-server-${GUAC_VER} \
  && export LDFLAGS="-lrt" \
  && ./configure --enable-allow-freerdp-snapshots \
  && make -j$(getconf _NPROCESSORS_ONLN) \
- && make install \
- && cd .. \
- && rm -rf guacamole-server-${GUAC_VER}.tar.gz guacamole-server-${GUAC_VER} \
- && ldconfig
+ && make install DESTDIR=/out
+
+# Collect what is needed at runtime: no headers, static libraries or debug symbols
+RUN set -eux; \
+  mkdir -p /out/usr/local/lib; \
+  cp -a /usr/local/lib/libssh2.so* /out/usr/local/lib/; \
+  cp -a /usr/local/pgsql /out/usr/local/; \
+  rm -rf /out/usr/local/include /out/usr/local/pgsql/include /out/usr/local/pgsql/lib/pgxs /out/usr/local/pgsql/lib/pkgconfig; \
+  find /out -name '*.a' -delete -o -name '*.la' -delete; \
+  find /out -type f \( -name '*.so*' -o -path '*/bin/*' -o -path '*/sbin/*' \) -exec strip --strip-unneeded {} + 2>/dev/null || true
+
+# The image itself starts from a clean JRE and only gets runtime dependencies.
+# Must be the same Ubuntu release as Dockerfile.base
+FROM tomcat:9.0.125-jre17-temurin-noble
+ARG GUAC_VER
+
+ENV GUAC_VER=${GUAC_VER} \
+    GUACAMOLE_HOME=/config/guacamole \
+    PGDATA=/config/postgres \
+    POSTGRES_USER=guacamole \
+    POSTGRES_DB=guacamole_db \
+    PATH="/usr/local/pgsql/bin:$PATH" \
+    # Let postgres and tomcat finish a clean shutdown, within docker's 10 seconds,
+    # but don't linger once they have
+    S6_SERVICES_GRACETIME=6000 \
+    S6_KILL_GRACETIME=500
+
+# Add user for postgres
+RUN useradd postgres
+
+# Apply the s6-overlay
+RUN set -eu; \
+  curl -fsSL -o /tmp/s6-installer "https://github.com/just-containers/s6-overlay/releases/download/v2.2.0.3/s6-overlay-amd64-installer"; \
+  chmod +x /tmp/s6-installer; \
+  /tmp/s6-installer /; \
+  rm /tmp/s6-installer
+
+# Runtime counterparts of the -dev packages in Dockerfile.base. ghostscript is
+# used for printing over RDP, the fonts for SSH and telnet terminals
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+    fonts-dejavu-core fonts-dejavu-mono fonts-droid-fallback fonts-noto-mono \
+    ghostscript \
+    libavcodec60 libavformat60 libavutil58 libcairo2 libfreerdp-client2-2t64 \
+    libfreerdp2-2t64 libjpeg-turbo8 libpango-1.0-0 libpangocairo-1.0-0 \
+    libpng16-16t64 libpulse0 libreadline8t64 libssl3t64 libswscale7 \
+    libtelnet2 libuuid1 libvncclient1 libwebp7 libwebsockets19t64 \
+    libwinpr2-2t64 zlib1g \
+ && rm -rf /var/lib/apt/lists/*
+
+# Tune tomcat:
+# - don't scan every jar for JSP tag libraries, there are none
+# - compress responses, and use the compressed copies of static files
+RUN set -eu; \
+  rm -rf "$CATALINA_HOME"/webapps.dist "$CATALINA_HOME"/webapps/*; \
+  cd "$CATALINA_HOME/conf"; \
+  sed -i 's/^\(tomcat\.util\.scan\.StandardJarScanFilter\.jarsToSkip=\).*/\1*.jar,\\/' catalina.properties; \
+  sed -i 's/<Connector port="8080" protocol="HTTP\/1.1"/& compression="on"/' server.xml; \
+  sed -i 's/<servlet-class>org\.apache\.catalina\.servlets\.DefaultServlet<\/servlet-class>/&<init-param><param-name>precompressed<\/param-name><param-value>true<\/param-value><\/init-param>/' web.xml; \
+  grep -q 'jarsToSkip=\*\.jar' catalina.properties; \
+  grep -q 'compression="on"' server.xml; \
+  grep -q 'precompressed' web.xml
+
+COPY --from=server /out/ /
+RUN ldconfig
 
 # Install guacamole-client, the postgres auth adapter and the optional extensions
-RUN rm -rf ${CATALINA_HOME}/webapps/ROOT
-COPY --from=downloads /out/ROOT.war ${CATALINA_HOME}/webapps/ROOT.war
-COPY --from=downloads /out/guacamole/ ${GUACAMOLE_HOME}/
+COPY --from=downloads /out/ROOT ${CATALINA_HOME}/webapps/ROOT
+COPY --from=downloads /out/guacamole/ /app/guacamole/
 
-# The downloads stage can't see the base image's GUAC_VER, so check they match
-RUN test -e ${GUACAMOLE_HOME}/extensions/guacamole-auth-jdbc-postgresql-${GUAC_VER}.jar
-
-ENV PATH="/usr/local/pgsql/bin:$PATH"
-ENV GUACAMOLE_HOME=/config/guacamole
+# Fail the build, rather than at runtime, if a runtime library is missing
+RUN set -eu; \
+  missing="$(find /usr/local/sbin/guacd /usr/local/lib /usr/local/pgsql /usr/lib/*/freerdp2 -type f \
+    \( -name '*.so*' -o -path '*bin/*' \) -exec ldd {} + 2>/dev/null | grep 'not found' || true)"; \
+  if [ -n "$missing" ]; then echo "$missing" >&2; exit 1; fi
 
 WORKDIR /config
 
@@ -75,4 +154,3 @@ COPY root /
 EXPOSE 8080
 
 ENTRYPOINT [ "/init" ]
-

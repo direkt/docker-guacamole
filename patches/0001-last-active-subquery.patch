@@ -1,0 +1,149 @@
+--- a/org/apache/guacamole/auth/jdbc/connection/ConnectionMapper.xml
++++ b/org/apache/guacamole/auth/jdbc/connection/ConnectionMapper.xml
+@@ -140,15 +140,17 @@
+             proxy_encryption_method,
+             connection_weight,
+             failover_only,
+-            MAX(start_date) AS last_active
++            (
++                SELECT MAX(guacamole_connection_history.start_date)
++                FROM guacamole_connection_history
++                WHERE guacamole_connection_history.connection_id = guacamole_connection.connection_id
++            ) AS last_active
+         FROM guacamole_connection
+-        LEFT JOIN guacamole_connection_history ON guacamole_connection_history.connection_id = guacamole_connection.connection_id
+         WHERE guacamole_connection.connection_id IN
+             <foreach collection="identifiers" item="identifier"
+                      open="(" separator="," close=")">
+                 #{identifier,jdbcType=INTEGER}::integer
+-            </foreach>
+-        GROUP BY guacamole_connection.connection_id;
++            </foreach>;
+ 
+         SELECT primary_connection_id, sharing_profile_id
+         FROM guacamole_sharing_profile
+@@ -187,9 +189,12 @@
+             proxy_encryption_method,
+             connection_weight,
+             failover_only,
+-            MAX(start_date) AS last_active
++            (
++                SELECT MAX(guacamole_connection_history.start_date)
++                FROM guacamole_connection_history
++                WHERE guacamole_connection_history.connection_id = guacamole_connection.connection_id
++            ) AS last_active
+         FROM guacamole_connection
+-        LEFT JOIN guacamole_connection_history ON guacamole_connection_history.connection_id = guacamole_connection.connection_id
+         WHERE guacamole_connection.connection_id IN
+             <foreach collection="identifiers" item="identifier"
+                      open="(" separator="," close=")">
+@@ -201,8 +206,7 @@
+                     <property name="groups"          value="effectiveGroups"/>
+                     <property name="caseSensitivity" value="${caseSensitivity}"/>
+                 </include>
+-            )
+-        GROUP BY guacamole_connection.connection_id;
++            );
+ 
+         SELECT primary_connection_id, guacamole_sharing_profile.sharing_profile_id
+         FROM guacamole_sharing_profile
+@@ -254,14 +258,16 @@
+             proxy_encryption_method,
+             connection_weight,
+             failover_only,
+-            MAX(start_date) AS last_active
++            (
++                SELECT MAX(guacamole_connection_history.start_date)
++                FROM guacamole_connection_history
++                WHERE guacamole_connection_history.connection_id = guacamole_connection.connection_id
++            ) AS last_active
+         FROM guacamole_connection
+-        LEFT JOIN guacamole_connection_history ON guacamole_connection_history.connection_id = guacamole_connection.connection_id
+         WHERE 
+             <if test="parentIdentifier != null">parent_id = #{parentIdentifier,jdbcType=INTEGER}::integer</if>
+             <if test="parentIdentifier == null">parent_id IS NULL</if>
+             AND guacamole_connection.connection_name = #{name,jdbcType=VARCHAR}
+-        GROUP BY guacamole_connection.connection_id
+ 
+     </select>
+ 
+--- a/org/apache/guacamole/auth/jdbc/user/UserMapper.xml
++++ b/org/apache/guacamole/auth/jdbc/user/UserMapper.xml
+@@ -127,10 +127,13 @@
+             email_address,
+             organization,
+             organizational_role,
+-            MAX(start_date) AS last_active
++            (
++                SELECT MAX(guacamole_user_history.start_date)
++                FROM guacamole_user_history
++                WHERE guacamole_user_history.user_id = guacamole_user.user_id
++            ) AS last_active
+         FROM guacamole_user
+         JOIN guacamole_entity ON guacamole_user.entity_id = guacamole_entity.entity_id
+-        LEFT JOIN guacamole_user_history ON guacamole_user_history.user_id = guacamole_user.user_id
+         WHERE guacamole_entity.type = 'USER'::guacamole_entity_type
+             AND
+             <choose>
+@@ -152,8 +155,7 @@
+                         LOWER(#{identifier,jdbcType=VARCHAR})
+                     </otherwise>
+                 </choose>
+-            </foreach>    
+-        GROUP BY guacamole_user.user_id, guacamole_entity.entity_id;
++            </foreach>;
+ 
+         SELECT
+             guacamole_user_attribute.user_id,
+@@ -210,10 +212,13 @@
+             email_address,
+             organization,
+             organizational_role,
+-            MAX(start_date) AS last_active
++            (
++                SELECT MAX(guacamole_user_history.start_date)
++                FROM guacamole_user_history
++                WHERE guacamole_user_history.user_id = guacamole_user.user_id
++            ) AS last_active
+         FROM guacamole_user
+         JOIN guacamole_entity ON guacamole_user.entity_id = guacamole_entity.entity_id
+-        LEFT JOIN guacamole_user_history ON guacamole_user_history.user_id = guacamole_user.user_id
+         WHERE guacamole_entity.type = 'USER'::guacamole_entity_type
+             AND
+             <choose>
+@@ -242,8 +247,7 @@
+                     <property name="groups"          value="effectiveGroups"/>
+                     <property name="caseSensitivity" value="${caseSensitivity}"/>
+                 </include>
+-            )
+-        GROUP BY guacamole_user.user_id, guacamole_entity.entity_id;
++            );
+ 
+         SELECT
+             guacamole_user_attribute.user_id,
+@@ -306,10 +310,13 @@
+             email_address,
+             organization,
+             organizational_role,
+-            MAX(start_date) AS last_active
++            (
++                SELECT MAX(guacamole_user_history.start_date)
++                FROM guacamole_user_history
++                WHERE guacamole_user_history.user_id = guacamole_user.user_id
++            ) AS last_active
+         FROM guacamole_user
+         JOIN guacamole_entity ON guacamole_user.entity_id = guacamole_entity.entity_id
+-        LEFT JOIN guacamole_user_history ON guacamole_user_history.user_id = guacamole_user.user_id
+         WHERE guacamole_entity.type = 'USER'::guacamole_entity_type
+             AND
+             <choose>
+@@ -319,8 +326,7 @@
+                 <otherwise>
+                     LOWER(guacamole_entity.name) = LOWER(#{username,jdbcType=VARCHAR})
+                 </otherwise>
+-            </choose>
+-        GROUP BY guacamole_user.user_id, guacamole_entity.entity_id;
++            </choose>;
+ 
+         SELECT
+             guacamole_user_attribute.user_id,

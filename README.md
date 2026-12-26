@@ -59,6 +59,14 @@ Currently the available extensions are:
 
 You should only enable the extensions you require, if an extensions is not configured correctly in the `guacamole.properties` file it may prevent the system from loading. See the [official documentation](https://guacamole.apache.org/doc/gug/) for more details.
 
+## Performance
+
+This image differs from a stock Guacamole install in a few ways:
+
+* The PostgreSQL extension carries a [small patch](patches) so that listing connections and users no longer reads the entire connection and login history. On volumes created by an older image, the extension in `/config/guacamole/extensions` is replaced with the patched one at startup.
+* Tomcat compresses responses. If a reverse proxy in front of the container already does so, nothing changes for the browser.
+* The image contains runtime libraries only. Compilers and headers are in the separate `base` image, which is only used to build this one.
+
 ## Default User
 
 The default username is `guacadmin` with password `guacadmin`.
