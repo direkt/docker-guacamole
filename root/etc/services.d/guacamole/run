@@ -26,6 +26,12 @@ else
   fi
 fi
 
+# Indexes that guacamole's own schema lacks. Without this one, showing the login
+# history of a user reads that of every user. Building it takes about a second per
+# 500,000 logins, the first time only
+PGOPTIONS="-c client_min_messages=warning" psql -q -U $POSTGRES_USER -d $POSTGRES_DB -c \
+  "CREATE INDEX IF NOT EXISTS guacamole_user_history_username_start_date ON guacamole_user_history (username, start_date)"
+
 echo "Starting guacamole client..."
 # exec, so that s6 supervises (and stops) tomcat itself rather than this shell
 exec s6-setuidgid root catalina.sh run

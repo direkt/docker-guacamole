@@ -1,0 +1,346 @@
+--- a/org/apache/guacamole/auth/jdbc/connection/ConnectionRecordMapper.xml
++++ b/org/apache/guacamole/auth/jdbc/connection/ConnectionRecordMapper.xml
+@@ -84,25 +84,20 @@
+         WHERE history_id = #{record.recordID,jdbcType=INTEGER}::integer
+     </update>
+ 
+-    <!-- Search for specific connection records -->
+-    <select id="search" resultMap="ConnectionRecordResultMap">
+-
+-        SELECT
+-            guacamole_connection_history.history_id,
+-            guacamole_connection_history.connection_id,
+-            guacamole_connection_history.connection_name,
+-            guacamole_connection_history.remote_host,
+-            guacamole_connection_history.sharing_profile_id,
+-            guacamole_connection_history.sharing_profile_name,
+-            guacamole_connection_history.user_id,
+-            guacamole_connection_history.username,
+-            guacamole_connection_history.start_date,
+-            guacamole_connection_history.end_date
+-        FROM guacamole_connection_history
+-
+-        <!-- Search terms -->
+-        <where>
+-
++    <!--
++      * SQL fragment which tests whether a history record matches all
++      * requested criteria.
++      *
++      * @param open
++      *     What to put before each subquery that lists the IDs matching a
++      *     search term. "IN (" is fastest for testing many records, while
++      *     "= ANY(ARRAY(" allows the indexes on those IDs to be used.
++      *
++      * @param close
++      *     The closing parentheses for the above.
++      -->
++    <sql id="matchesSearch">
++        <trim prefixOverrides="AND">
+             <if test="recordIdentifier != null">
+                 guacamole_connection_history.history_id = #{recordIdentifier,jdbcType=INTEGER}::integer
+             </if>
+@@ -114,25 +109,27 @@
+             <foreach collection="terms" item="term" open=" AND " separator=" AND ">
+                 (
+ 
+-                    guacamole_connection_history.user_id IN (
++                    guacamole_connection_history.user_id ${open}
+                         SELECT user_id
+                         FROM guacamole_user
+-                    WHERE
+-                        <choose>
+-                            <when test="caseSensitivity.caseSensitiveUsernames()">
+-                                POSITION(#{term.term,jdbcType=VARCHAR} IN username) > 0
+-                            </when>
+-                            <otherwise>
+-                                POSITION(LOWER(#{term.term,jdbcType=VARCHAR}) IN LOWER(username)) > 0
+-                            </otherwise>
+-                        </choose>
+-                    )
++                        JOIN guacamole_entity ON guacamole_user.entity_id = guacamole_entity.entity_id
++                        WHERE
++                            <choose>
++                                <when test="caseSensitivity.caseSensitiveUsernames()">
++                                    POSITION(#{term.term,jdbcType=VARCHAR} IN guacamole_entity.name) > 0
++                                </when>
++                                <otherwise>
++                                    POSITION(LOWER(#{term.term,jdbcType=VARCHAR}) IN LOWER(guacamole_entity.name)) > 0
++                                </otherwise>
++                            </choose>
++                            AND guacamole_entity.type = 'USER'::guacamole_entity_type
++                    ${close}
+ 
+-                    OR guacamole_connection_history.connection_id IN (
++                    OR guacamole_connection_history.connection_id ${open}
+                         SELECT connection_id
+                         FROM guacamole_connection
+                         WHERE POSITION(#{term.term,jdbcType=VARCHAR} IN connection_name) > 0
+-                    )
++                    ${close}
+ 
+                     <if test="term.startDate != null and term.endDate != null">
+                         OR start_date BETWEEN #{term.startDate,jdbcType=TIMESTAMP} AND #{term.endDate,jdbcType=TIMESTAMP}
+@@ -140,12 +137,78 @@
+ 
+                 )
+             </foreach>
+-            
+-        </where>
++        </trim>
++    </sql>
++
++    <!-- Search for specific connection records -->
++    <select id="search" resultMap="ConnectionRecordResultMap">
+ 
+         <!-- Bind sort property enum values for sake of readability -->
+         <bind name="START_DATE" value="@org.apache.guacamole.net.auth.ActivityRecordSet$SortableProperty@START_DATE"/>
+ 
++        <choose>
++
++            <!--
++              * Searching for the latest matches. If matches are common, reading
++              * the latest records until there are enough is fastest. If they are
++              * rare, that would read the entire history, and finding them
++              * through the indexes is fastest. How common they are is only known
++              * after trying, so look through a limited number of records first.
++              * OFFSET 0 keeps postgres from merging the second search with its
++              * ORDER BY, and reading the entire history after all.
++              -->
++            <when test="!terms.isEmpty() and sortPredicates.size() == 1 and sortPredicates[0].descending and sortPredicates[0].property == START_DATE">
++        WITH recent AS (
++            SELECT * FROM (
++                SELECT * FROM guacamole_connection_history
++                ORDER BY start_date DESC
++                LIMIT 5000
++            ) AS guacamole_connection_history
++            WHERE
++                <include refid="org.apache.guacamole.auth.jdbc.connection.ConnectionRecordMapper.matchesSearch">
++                    <property name="open"  value="IN ("/>
++                    <property name="close" value=")"/>
++                </include>
++            ORDER BY start_date DESC
++            LIMIT #{limit,jdbcType=INTEGER}
++        )
++        SELECT * FROM recent
++        WHERE (SELECT COUNT(*) FROM recent) >= #{limit,jdbcType=INTEGER}
++        UNION ALL
++        SELECT * FROM (
++            SELECT * FROM guacamole_connection_history
++            WHERE
++                (SELECT COUNT(*) FROM recent) &lt; #{limit,jdbcType=INTEGER}
++                AND
++                <include refid="org.apache.guacamole.auth.jdbc.connection.ConnectionRecordMapper.matchesSearch">
++                    <property name="open"  value="= ANY(ARRAY("/>
++                    <property name="close" value="))"/>
++                </include>
++            OFFSET 0
++        ) AS matches
++        ORDER BY start_date DESC
++            </when>
++
++            <otherwise>
++        SELECT
++            guacamole_connection_history.history_id,
++            guacamole_connection_history.connection_id,
++            guacamole_connection_history.connection_name,
++            guacamole_connection_history.remote_host,
++            guacamole_connection_history.sharing_profile_id,
++            guacamole_connection_history.sharing_profile_name,
++            guacamole_connection_history.user_id,
++            guacamole_connection_history.username,
++            guacamole_connection_history.start_date,
++            guacamole_connection_history.end_date
++        FROM guacamole_connection_history
++        <where>
++            <include refid="org.apache.guacamole.auth.jdbc.connection.ConnectionRecordMapper.matchesSearch">
++                <property name="open"  value="IN ("/>
++                <property name="close" value=")"/>
++            </include>
++        </where>
++
+         <!-- Sort predicates -->
+         <foreach collection="sortPredicates" item="sortPredicate"
+                  open="ORDER BY " separator=", ">
+@@ -155,6 +218,9 @@
+             </choose>
+             <if test="sortPredicate.descending">DESC</if>
+         </foreach>
++            </otherwise>
++
++        </choose>
+ 
+         LIMIT #{limit,jdbcType=INTEGER}
+ 
+--- a/org/apache/guacamole/auth/jdbc/user/UserRecordMapper.xml
++++ b/org/apache/guacamole/auth/jdbc/user/UserRecordMapper.xml
+@@ -72,21 +72,20 @@
+         WHERE history_id = #{record.recordID,jdbcType=INTEGER}::integer
+     </update>
+ 
+-    <!-- Search for specific user records -->
+-    <select id="search" resultMap="UserRecordResultMap">
+-
+-        SELECT
+-            guacamole_user_history.history_id,
+-            guacamole_user_history.remote_host,
+-            guacamole_user_history.user_id,
+-            guacamole_user_history.username,
+-            guacamole_user_history.start_date,
+-            guacamole_user_history.end_date
+-        FROM guacamole_user_history
+-
+-        <!-- Search terms -->
+-        <where>
+-            
++    <!--
++      * SQL fragment which tests whether a history record matches all
++      * requested criteria.
++      *
++      * @param open
++      *     What to put before each subquery that lists the IDs matching a
++      *     search term. "IN (" is fastest for testing many records, while
++      *     "= ANY(ARRAY(" allows the indexes on those IDs to be used.
++      *
++      * @param close
++      *     The closing parentheses for the above.
++      -->
++    <sql id="matchesSearch">
++        <trim prefixOverrides="AND">
+             <if test="identifier != null">
+                 <choose>
+                     <when test="caseSensitivity.caseSensitiveUsernames()">
+@@ -97,11 +96,11 @@
+                     </otherwise>
+                 </choose>
+             </if>
+-            
++
+             <foreach collection="terms" item="term" open=" AND " separator=" AND ">
+                 (
+ 
+-                    guacamole_user_history.user_id IN (
++                    guacamole_user_history.user_id ${open}
+                         SELECT user_id
+                         FROM guacamole_user
+                         JOIN guacamole_entity ON guacamole_user.entity_id = guacamole_entity.entity_id
+@@ -114,8 +113,8 @@
+                                     POSITION(LOWER(#{term.term,jdbcType=VARCHAR}) IN LOWER(guacamole_entity.name)) > 0
+                                 </otherwise>
+                             </choose>
+-                            AND guacamole_entity.type = 'USER'::guacamole_entity_type),
+-                    )
++                            AND guacamole_entity.type = 'USER'::guacamole_entity_type
++                    ${close}
+ 
+                     <if test="term.startDate != null and term.endDate != null">
+                         OR start_date BETWEEN #{term.startDate,jdbcType=TIMESTAMP} AND #{term.endDate,jdbcType=TIMESTAMP}
+@@ -123,12 +122,74 @@
+ 
+                 )
+             </foreach>
+-            
+-        </where>
++        </trim>
++    </sql>
++
++    <!-- Search for specific user records -->
++    <select id="search" resultMap="UserRecordResultMap">
+ 
+         <!-- Bind sort property enum values for sake of readability -->
+         <bind name="START_DATE" value="@org.apache.guacamole.net.auth.ActivityRecordSet$SortableProperty@START_DATE"/>
+ 
++        <choose>
++
++            <!--
++              * Searching for the latest matches. If matches are common, reading
++              * the latest records until there are enough is fastest. If they are
++              * rare, that would read the entire history, and finding them
++              * through the indexes is fastest. How common they are is only known
++              * after trying, so look through a limited number of records first.
++              * OFFSET 0 keeps postgres from merging the second search with its
++              * ORDER BY, and reading the entire history after all.
++              -->
++            <when test="!terms.isEmpty() and sortPredicates.size() == 1 and sortPredicates[0].descending and sortPredicates[0].property == START_DATE">
++        WITH recent AS (
++            SELECT * FROM (
++                SELECT * FROM guacamole_user_history
++                ORDER BY start_date DESC
++                LIMIT 5000
++            ) AS guacamole_user_history
++            WHERE
++                <include refid="org.apache.guacamole.auth.jdbc.user.UserRecordMapper.matchesSearch">
++                    <property name="open"  value="IN ("/>
++                    <property name="close" value=")"/>
++                </include>
++            ORDER BY start_date DESC
++            LIMIT #{limit,jdbcType=INTEGER}
++        )
++        SELECT * FROM recent
++        WHERE (SELECT COUNT(*) FROM recent) >= #{limit,jdbcType=INTEGER}
++        UNION ALL
++        SELECT * FROM (
++            SELECT * FROM guacamole_user_history
++            WHERE
++                (SELECT COUNT(*) FROM recent) &lt; #{limit,jdbcType=INTEGER}
++                AND
++                <include refid="org.apache.guacamole.auth.jdbc.user.UserRecordMapper.matchesSearch">
++                    <property name="open"  value="= ANY(ARRAY("/>
++                    <property name="close" value="))"/>
++                </include>
++            OFFSET 0
++        ) AS matches
++        ORDER BY start_date DESC
++            </when>
++
++            <otherwise>
++        SELECT
++            guacamole_user_history.history_id,
++            guacamole_user_history.remote_host,
++            guacamole_user_history.user_id,
++            guacamole_user_history.username,
++            guacamole_user_history.start_date,
++            guacamole_user_history.end_date
++        FROM guacamole_user_history
++        <where>
++            <include refid="org.apache.guacamole.auth.jdbc.user.UserRecordMapper.matchesSearch">
++                <property name="open"  value="IN ("/>
++                <property name="close" value=")"/>
++            </include>
++        </where>
++
+         <!-- Sort predicates -->
+         <foreach collection="sortPredicates" item="sortPredicate"
+                  open="ORDER BY " separator=", ">
+@@ -138,6 +199,9 @@
+             </choose>
+             <if test="sortPredicate.descending">DESC</if>
+         </foreach>
++            </otherwise>
++
++        </choose>
+ 
+         LIMIT #{limit,jdbcType=INTEGER}
+ 
+@@ -159,7 +223,7 @@
+         <where>
+ 
+             <!-- Restrict to readable users -->
+-            guacamole_connection_history.user_id IN (
++            guacamole_user_history.user_id IN (
+                 <include refid="org.apache.guacamole.auth.jdbc.user.UserMapper.getReadableIDs">
+                     <property name="entityID"        value="#{user.entityID,jdbcType=INTEGER}"/>
+                     <property name="groups"          value="effectiveGroups"/>
+@@ -171,10 +235,10 @@
+                 AND
+                 <choose>
+                     <when test="caseSensitivity.caseSensitiveUsernames()">
+-                        guacamole_entity.name = #{identifier,jdbcType=VARCHAR}
++                        guacamole_user_history.username = #{identifier,jdbcType=VARCHAR}
+                     </when>
+                     <otherwise>
+-                        LOWER(guacamole_entity.name) = LOWER(#{identifier,jdbcType=VARCHAR})
++                        LOWER(guacamole_user_history.username) = LOWER(#{identifier,jdbcType=VARCHAR})
+                     </otherwise>
+                 </choose>
+             </if>

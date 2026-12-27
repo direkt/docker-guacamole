@@ -1,0 +1,212 @@
+--- a/org/apache/guacamole/auth/jdbc/connection/ConnectionMapper.xml
++++ b/org/apache/guacamole/auth/jdbc/connection/ConnectionMapper.xml
+@@ -128,6 +128,9 @@
+     <select id="select" resultMap="ConnectionResultMap"
+             resultSets="connections,sharingProfiles,arbitraryAttributes">
+ 
++        <!-- Pass all identifiers as one parameter, rather than one parameter each -->
++        <bind name="identifierList" value='@java.lang.String@join(",", identifiers)'/>
++
+         SELECT
+             guacamole_connection.connection_id,
+             guacamole_connection.connection_name,
+@@ -146,30 +149,18 @@
+                 WHERE guacamole_connection_history.connection_id = guacamole_connection.connection_id
+             ) AS last_active
+         FROM guacamole_connection
+-        WHERE guacamole_connection.connection_id IN
+-            <foreach collection="identifiers" item="identifier"
+-                     open="(" separator="," close=")">
+-                #{identifier,jdbcType=INTEGER}::integer
+-            </foreach>;
++        WHERE guacamole_connection.connection_id = ANY(string_to_array(#{identifierList,jdbcType=VARCHAR}, ',')::integer[]);
+ 
+         SELECT primary_connection_id, sharing_profile_id
+         FROM guacamole_sharing_profile
+-        WHERE primary_connection_id IN
+-            <foreach collection="identifiers" item="identifier"
+-                     open="(" separator="," close=")">
+-                #{identifier,jdbcType=INTEGER}::integer
+-            </foreach>;
++        WHERE primary_connection_id = ANY(string_to_array(#{identifierList,jdbcType=VARCHAR}, ',')::integer[]);
+ 
+         SELECT
+             connection_id,
+             attribute_name,
+             attribute_value
+         FROM guacamole_connection_attribute
+-        WHERE connection_id IN
+-            <foreach collection="identifiers" item="identifier"
+-                     open="(" separator="," close=")">
+-                #{identifier,jdbcType=INTEGER}::integer
+-            </foreach>;
++        WHERE connection_id = ANY(string_to_array(#{identifierList,jdbcType=VARCHAR}, ',')::integer[]);
+ 
+     </select>
+ 
+@@ -177,6 +168,9 @@
+     <select id="selectReadable" resultMap="ConnectionResultMap"
+             resultSets="connections,sharingProfiles,arbitraryAttributes">
+ 
++        <!-- Pass all identifiers as one parameter, rather than one parameter each -->
++        <bind name="identifierList" value='@java.lang.String@join(",", identifiers)'/>
++
+         SELECT
+             guacamole_connection.connection_id,
+             guacamole_connection.connection_name,
+@@ -195,11 +189,7 @@
+                 WHERE guacamole_connection_history.connection_id = guacamole_connection.connection_id
+             ) AS last_active
+         FROM guacamole_connection
+-        WHERE guacamole_connection.connection_id IN
+-            <foreach collection="identifiers" item="identifier"
+-                     open="(" separator="," close=")">
+-                #{identifier,jdbcType=INTEGER}::integer
+-            </foreach>
++        WHERE guacamole_connection.connection_id = ANY(string_to_array(#{identifierList,jdbcType=VARCHAR}, ',')::integer[])
+             AND guacamole_connection.connection_id IN (
+                 <include refid="org.apache.guacamole.auth.jdbc.connection.ConnectionMapper.getReadableIDs">
+                     <property name="entityID"        value="#{user.entityID,jdbcType=INTEGER}"/>
+@@ -210,11 +200,7 @@
+ 
+         SELECT primary_connection_id, guacamole_sharing_profile.sharing_profile_id
+         FROM guacamole_sharing_profile
+-        WHERE primary_connection_id IN
+-            <foreach collection="identifiers" item="identifier"
+-                     open="(" separator="," close=")">
+-                #{identifier,jdbcType=INTEGER}::integer
+-            </foreach>
++        WHERE primary_connection_id = ANY(string_to_array(#{identifierList,jdbcType=VARCHAR}, ',')::integer[])
+             AND guacamole_sharing_profile.sharing_profile_id IN (
+                 <include refid="org.apache.guacamole.auth.jdbc.sharingprofile.SharingProfileMapper.getReadableIDs">
+                     <property name="entityID"        value="#{user.entityID,jdbcType=INTEGER}"/>
+@@ -228,11 +214,7 @@
+             attribute_name,
+             attribute_value
+         FROM guacamole_connection_attribute
+-        WHERE guacamole_connection_attribute.connection_id IN
+-            <foreach collection="identifiers" item="identifier"
+-                     open="(" separator="," close=")">
+-                #{identifier,jdbcType=INTEGER}::integer
+-            </foreach>
++        WHERE guacamole_connection_attribute.connection_id = ANY(string_to_array(#{identifierList,jdbcType=VARCHAR}, ',')::integer[])
+             AND guacamole_connection_attribute.connection_id IN (
+                 <include refid="org.apache.guacamole.auth.jdbc.connection.ConnectionMapper.getReadableIDs">
+                     <property name="entityID"        value="#{user.entityID,jdbcType=INTEGER}"/>
+--- a/org/apache/guacamole/auth/jdbc/connectiongroup/ConnectionGroupMapper.xml
++++ b/org/apache/guacamole/auth/jdbc/connectiongroup/ConnectionGroupMapper.xml
+@@ -129,6 +129,9 @@
+     <select id="select" resultMap="ConnectionGroupResultMap"
+             resultSets="connectionGroups,childConnectionGroups,childConnections,arbitraryAttributes">
+ 
++        <!-- Pass all identifiers as one parameter, rather than one parameter each -->
++        <bind name="identifierList" value='@java.lang.String@join(",", identifiers)'/>
++
+         SELECT
+             connection_group_id,
+             connection_group_name,
+@@ -138,38 +141,22 @@
+             max_connections_per_user,
+             enable_session_affinity
+         FROM guacamole_connection_group
+-        WHERE connection_group_id IN
+-            <foreach collection="identifiers" item="identifier"
+-                     open="(" separator="," close=")">
+-                #{identifier,jdbcType=INTEGER}::integer
+-            </foreach>;
++        WHERE connection_group_id = ANY(string_to_array(#{identifierList,jdbcType=VARCHAR}, ',')::integer[]);
+ 
+         SELECT parent_id, connection_group_id
+         FROM guacamole_connection_group
+-        WHERE parent_id IN
+-            <foreach collection="identifiers" item="identifier"
+-                     open="(" separator="," close=")">
+-                #{identifier,jdbcType=INTEGER}::integer
+-            </foreach>;
++        WHERE parent_id = ANY(string_to_array(#{identifierList,jdbcType=VARCHAR}, ',')::integer[]);
+ 
+         SELECT parent_id, connection_id
+         FROM guacamole_connection
+-        WHERE parent_id IN
+-            <foreach collection="identifiers" item="identifier"
+-                     open="(" separator="," close=")">
+-                #{identifier,jdbcType=INTEGER}::integer
+-            </foreach>;
++        WHERE parent_id = ANY(string_to_array(#{identifierList,jdbcType=VARCHAR}, ',')::integer[]);
+ 
+         SELECT
+             connection_group_id,
+             attribute_name,
+             attribute_value
+         FROM guacamole_connection_group_attribute
+-        WHERE connection_group_id IN
+-            <foreach collection="identifiers" item="identifier"
+-                     open="(" separator="," close=")">
+-                #{identifier,jdbcType=INTEGER}::integer
+-            </foreach>;
++        WHERE connection_group_id = ANY(string_to_array(#{identifierList,jdbcType=VARCHAR}, ',')::integer[]);
+ 
+     </select>
+ 
+@@ -177,6 +164,9 @@
+     <select id="selectReadable" resultMap="ConnectionGroupResultMap"
+             resultSets="connectionGroups,childConnectionGroups,childConnections,arbitraryAttributes">
+ 
++        <!-- Pass all identifiers as one parameter, rather than one parameter each -->
++        <bind name="identifierList" value='@java.lang.String@join(",", identifiers)'/>
++
+         SELECT
+             guacamole_connection_group.connection_group_id,
+             connection_group_name,
+@@ -186,11 +176,7 @@
+             max_connections_per_user,
+             enable_session_affinity
+         FROM guacamole_connection_group
+-        WHERE guacamole_connection_group.connection_group_id IN
+-            <foreach collection="identifiers" item="identifier"
+-                     open="(" separator="," close=")">
+-                #{identifier,jdbcType=INTEGER}::integer
+-            </foreach>
++        WHERE guacamole_connection_group.connection_group_id = ANY(string_to_array(#{identifierList,jdbcType=VARCHAR}, ',')::integer[])
+             AND guacamole_connection_group.connection_group_id IN (
+                 <include refid="org.apache.guacamole.auth.jdbc.connectiongroup.ConnectionGroupMapper.getReadableIDs">
+                     <property name="entityID"        value="#{user.entityID,jdbcType=INTEGER}"/>
+@@ -201,11 +187,7 @@
+ 
+         SELECT parent_id, guacamole_connection_group.connection_group_id
+         FROM guacamole_connection_group
+-        WHERE parent_id IN
+-            <foreach collection="identifiers" item="identifier"
+-                     open="(" separator="," close=")">
+-                #{identifier,jdbcType=INTEGER}::integer
+-            </foreach>
++        WHERE parent_id = ANY(string_to_array(#{identifierList,jdbcType=VARCHAR}, ',')::integer[])
+             AND guacamole_connection_group.connection_group_id IN (
+                 <include refid="org.apache.guacamole.auth.jdbc.connectiongroup.ConnectionGroupMapper.getReadableIDs">
+                     <property name="entityID"        value="#{user.entityID,jdbcType=INTEGER}"/>
+@@ -216,11 +198,7 @@
+ 
+         SELECT parent_id, guacamole_connection.connection_id
+         FROM guacamole_connection
+-        WHERE parent_id IN
+-            <foreach collection="identifiers" item="identifier"
+-                     open="(" separator="," close=")">
+-                #{identifier,jdbcType=INTEGER}::integer
+-            </foreach>
++        WHERE parent_id = ANY(string_to_array(#{identifierList,jdbcType=VARCHAR}, ',')::integer[])
+             AND guacamole_connection.connection_id IN (
+                 <include refid="org.apache.guacamole.auth.jdbc.connection.ConnectionMapper.getReadableIDs">
+                     <property name="entityID"        value="#{user.entityID,jdbcType=INTEGER}"/>
+@@ -234,11 +212,7 @@
+             attribute_name,
+             attribute_value
+         FROM guacamole_connection_group_attribute
+-        WHERE guacamole_connection_group_attribute.connection_group_id IN
+-            <foreach collection="identifiers" item="identifier"
+-                     open="(" separator="," close=")">
+-                #{identifier,jdbcType=INTEGER}::integer
+-            </foreach>
++        WHERE guacamole_connection_group_attribute.connection_group_id = ANY(string_to_array(#{identifierList,jdbcType=VARCHAR}, ',')::integer[])
+             AND guacamole_connection_group_attribute.connection_group_id IN (
+                 <include refid="org.apache.guacamole.auth.jdbc.connectiongroup.ConnectionGroupMapper.getReadableIDs">
+                     <property name="entityID"        value="#{user.entityID,jdbcType=INTEGER}"/>

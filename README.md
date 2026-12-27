@@ -73,6 +73,8 @@ You should only enable the extensions you require, if an extensions is not confi
 This image differs from a stock Guacamole install in a few ways:
 
 * The PostgreSQL extension carries a [small patch](patches) so that listing connections and users no longer reads the entire connection and login history. On volumes created by an older image, the extension in `/config/guacamole/extensions` is replaced with the patched one at startup.
+* Searching the connection history no longer reads all of it when there are few or no matches. With a million records, such a search drops from 0.5-1.1 seconds to about 15 ms. Searching the login history, which fails with an error in Guacamole 1.6.0, works.
+* An index is added to the login history, so that showing the logins of one user does not read those of all others. On existing volumes it is created at the first start, which takes about a second per 500,000 logins.
 * guacd carries [patches](patches/guacamole-server) for its display code and VNC support. `0001` to `0013` are fixes from upstream that are not in a release yet, the rest are specific to this image:
   * Frames are sent as soon as the VNC server has finished them, rather than after a fixed 10 ms wait.
   * If the VNC server runs on the same machine as the container, updates are requested uncompressed. Compressing them would otherwise limit how many frames per second the VNC server can produce. This is decided by the round trip time, and guacd logs its choice. Set the `encodings` parameter of the connection to override it, for example to `zrle copyrect`.

@@ -143,3 +143,78 @@ def test_listing_connections_does_not_read_the_entire_history(launch):
         return rows_read() - before
 
     assert wait_until(list_connections, interval=0.6, message="statistics") < rows / 10
+
+
+# The queries changed by patches/0002-history-search.patch and 0003-identifier-lists.patch
+
+@pytest.fixture(scope="module")
+def history(guacamole, api):
+    """More history than a search looks through before it turns to the indexes."""
+    rare, common = api.create_connection("search-rare"), api.create_connection("search-common")
+    api.create_connection("search-unused")
+    for user in ("search-alice", "search-bob"):
+        api.create_user(user, "password")
+    guacamole.sql(f"""
+        INSERT INTO guacamole_connection_history
+            (user_id, username, connection_id, connection_name, start_date, end_date)
+        SELECT user_id, name, CASE WHEN n % 1000 = 0 THEN {rare} ELSE {common} END, 'x',
+               to_timestamp(1100000000 + n), to_timestamp(1100000000 + n)
+        FROM generate_series(1, 12000) n
+        JOIN guacamole_entity ON name = CASE WHEN n <= 3 THEN 'search-alice' ELSE 'search-bob' END
+        JOIN guacamole_user USING (entity_id);
+        INSERT INTO guacamole_user_history (user_id, username, start_date, end_date)
+        SELECT user_id, name, to_timestamp(1100000000 + n), to_timestamp(1100000000 + n)
+        FROM generate_series(1, 12000) n
+        JOIN guacamole_entity ON name = CASE WHEN n <= 3 THEN 'search-alice' ELSE 'search-bob' END
+        JOIN guacamole_user USING (entity_id);
+        ANALYZE""")
+
+
+def search(api, path, *terms, order="-startDate"):
+    """Returns when each match started, in seconds after the first record of the history fixture."""
+    records = api.get(path, contains=list(terms), order=order)
+    return [r["startDate"] // 1000 - 1100000000 for r in records]
+
+
+@pytest.mark.parametrize("terms, expected", [
+    (["search-rare"], list(range(12000, 0, -1000))),
+    (["search-common"], [n for n in range(12000, 0, -1) if n % 1000][:1000]),
+    (["search-unused"], []),
+    (["search-alice"], [3, 2, 1]),
+    (["search-common", "search-alice"], [3, 2, 1]),
+    (["search-rare", "search-alice"], []),
+    (["2004-11-09", "search-rare"], list(range(12000, 0, -1000))),
+    (["2004-11-10"], []),
+])
+def test_search_connection_history(api, history, terms, expected):
+    assert search(api, "history/connections", *terms) == expected
+
+
+def test_search_connection_history_oldest_first(api, history):
+    assert search(api, "history/connections", "search-rare", order="startDate") == list(range(1000, 12001, 1000))
+
+
+@pytest.mark.parametrize("terms, expected", [
+    (["search-alice"], [3, 2, 1]),
+    (["search-bob"], list(range(12000, 11000, -1))),
+    (["search-nobody"], []),
+    (["2004-11-09", "search-alice"], [3, 2, 1]),
+])
+def test_search_login_history(api, history, terms, expected):
+    assert search(api, "history/users", *terms) == expected
+
+
+def test_login_history_of_a_user(api, history):
+    assert search(api, "users/search-alice/history") == [3, 2, 1]
+
+
+def test_login_history_uses_the_index(guacamole, history):
+    plan = guacamole.sql("EXPLAIN SELECT * FROM guacamole_user_history WHERE username = 'search-alice'")
+    assert "guacamole_user_history_username_start_date" in plan
+
+
+@pytest.mark.parametrize("path", ["connections", "connectionGroups"])
+@pytest.mark.parametrize("identifier", ["1,2", "abc", "999999999", "{1}"])
+def test_invalid_identifiers_are_not_found(api, path, identifier):
+    with pytest.raises(requests.HTTPError, match="404"):
+        api.get(f"{path}/{identifier}")
