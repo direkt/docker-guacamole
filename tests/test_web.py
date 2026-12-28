@@ -65,10 +65,10 @@ def test_api_responses_are_compressed(guacamole):
 
 def test_guacd_and_postgres_are_not_exposed(guacamole, targets):
     address = guacamole.address
-    probe = "timeout 5 bash -c ': < /dev/tcp/%s/%d' && echo open || echo closed"
-    assert targets.sh(probe % (address, 8080)).split()[-1] == "open"
+    probe = "timeout 5 bash -c ': < /dev/tcp/%s/%d' 2> /dev/null && echo open || echo closed"
+    assert targets.sh(probe % (address, 8080)).strip() == "open"
     for port in (4822, 5432):
-        assert targets.sh(probe % (address, port)).split()[-1] == "closed", f"port {port}"
+        assert targets.sh(probe % (address, port)).strip() == "closed", f"port {port}"
 
 
 def test_only_8080_is_declared(image):

@@ -12,18 +12,44 @@ BACKGROUND = (0x33, 0x66, 0x99)
 
 
 @pytest.fixture
-def connect(api, targets, name):
+def create(api, targets, name):
+    def create(protocol, port, **parameters):
+        parameters = {k.replace("_", "-"): v for k, v in parameters.items()}
+        return api.create_connection(name, protocol, {"hostname": targets.address, "port": str(port), **parameters})
+
+    return create
+
+
+@pytest.fixture
+def connect(api, create):
     clients = []
 
-    def connect(protocol, port, **parameters):
-        parameters = {k.replace("_", "-"): v for k, v in parameters.items()}
-        connection = api.create_connection(name, protocol, {"hostname": targets.address, "port": str(port), **parameters})
-        clients.append(Client(api, connection))
+    def connect(*args, **parameters):
+        clients.append(Client(api, create(*args, **parameters)))
         return clients[-1]
 
     yield connect
     for client in clients:
         client.close()
+
+
+@pytest.fixture
+def connection_error(api, create):
+    """Connects to a server that should refuse it, returning the status code.
+
+    guacd sends the reason only to users that have finished joining. If connecting
+    fails before that, the session ends without one, which is rare. Try again then."""
+
+    def connection_error(*args, **parameters):
+        connection = create(*args, **parameters)
+        for _ in range(3):
+            with Client(api, connection) as client:
+                wait_until(lambda: client.errors or client.closed, 60, message="the session to end")
+                if client.errors:
+                    return client.errors[0][1]
+        pytest.fail("The session ended three times without giving a reason")
+
+    return connection_error
 
 
 def displays_something(image):
@@ -64,9 +90,8 @@ def test_ssh_with_key(connect, targets, name, kind):
     assert assert_runs_commands(client, targets, name) == "tester"
 
 
-def test_ssh_with_wrong_password(connect):
-    client = connect("ssh", 22, username="tester", password="wrong")
-    assert client.wait_error() == 0x0301  # Unauthorized
+def test_ssh_with_wrong_password(connection_error):
+    assert connection_error("ssh", 22, username="tester", password="wrong") == 0x0301  # Unauthorized
 
 
 def test_telnet(connect, targets, name):
@@ -83,9 +108,9 @@ def test_vnc(connect, targets, name, encodings):
     assert assert_runs_commands(client, targets, name) == "root"
 
 
-def test_vnc_with_wrong_password(connect):
+def test_vnc_with_wrong_password(connection_error):
     # guacd does not tell this apart from a server that can't be reached
-    assert connect("vnc", 5901, password="wrong").wait_error() == 0x0207
+    assert connection_error("vnc", 5901, password="wrong") == 0x0207
 
 
 def test_rdp(connect, targets, name):
@@ -96,9 +121,9 @@ def test_rdp(connect, targets, name):
 
 
 @pytest.mark.parametrize("protocol", ["vnc", "rdp", "ssh"])
-def test_unreachable_server(connect, protocol):
-    client = connect(protocol, 9, username="x", password="x")  # Nothing listens on this port
-    assert client.wait_error() in (0x0203, 0x0207, 0x0208)  # Upstream error, not found or unavailable
+def test_unreachable_server(connection_error, protocol):
+    status = connection_error(protocol, 9, username="x", password="x")  # Nothing listens on this port
+    assert status in (0x0203, 0x0207, 0x0208)  # Upstream error, not found or unavailable
 
 
 def test_unreachable_telnet_server(connect):

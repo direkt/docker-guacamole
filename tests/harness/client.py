@@ -119,10 +119,6 @@ class Client:
             raise self.failure
         assert not self.errors, f"Connection failed: {self.errors}"
 
-    def wait_error(self, timeout=60):
-        """Waits for the connection to be refused, returning the status code."""
-        return wait_until(lambda: self.errors, timeout, message="an error")[0][1]
-
     def _receive(self):
         parser = Parser()
         try:
