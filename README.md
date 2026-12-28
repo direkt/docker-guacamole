@@ -80,6 +80,7 @@ This image differs from a stock Guacamole install in a few ways:
   * If the VNC server runs on the same machine as the container, updates are requested uncompressed. Compressing them would otherwise limit how many frames per second the VNC server can produce. This is decided by the round trip time, and guacd logs its choice. Set the `encodings` parameter of the connection to override it, for example to `zrle copyrect`.
   * Parts of the screen that were sent with lossy compression while moving are replaced with exact copies once they are still for 0.4 seconds.
 * Tomcat compresses responses. If a reverse proxy in front of the container already does so, nothing changes for the browser.
+* Browsers check for new versions of the scripts of the web interface. Stock Guacamole leaves this up to the browser, which may keep using old scripts after an update. Sessions then stop responding, and resizing the window opens many new ones.
 * The image contains runtime libraries only. Compilers and headers are in the separate `base` image, which is only used to build this one.
 
 ## Tests

@@ -39,6 +39,23 @@ def test_scripts_are_served_from_precompressed_copies(page, guacamole):
     assert plain.content == compressed.content
 
 
+def test_scripts_of_another_version_are_never_reused(page, guacamole):
+    build = re.search(r'<meta name="build" content="(\d+)"', page.text).group(1)
+    assets = re.findall(r'(?:src|href)="([^":]+\.(?:js|css)[^"]*)"', page.text)
+    assert any(asset.startswith("guacamole-common-js/all.min.js") for asset in assets)
+    for asset in assets:
+        # The address changes with the version
+        assert asset.endswith(f"?b={build}"), asset
+        # The browser checks for changes, also if it has a copy already
+        url = f"{guacamole.url}/{asset}"
+        response = requests.get(url, timeout=30)
+        assert re.search(r"no-cache|max-age=0", response.headers.get("Cache-Control", "")), asset
+        if "ETag" in response.headers:
+            again = requests.get(url, headers={"If-None-Match": response.headers["ETag"]}, timeout=30)
+            assert again.status_code == 304, asset
+            assert re.search(r"no-cache|max-age=0", again.headers.get("Cache-Control", "")), asset
+
+
 def test_api_responses_are_compressed(guacamole):
     response = requests.get(f"{guacamole.url}/api/patches", timeout=30)
     assert response.ok

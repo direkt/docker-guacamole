@@ -40,10 +40,17 @@ RUN set -eux; \
   done
 
 # Unpack the web app now rather than on every container's first start, and store
-# compressed copies of its static files, which tomcat serves as they are
+# compressed copies of its static files, which tomcat serves as they are.
+# Most scripts have the same name in every version of Guacamole. Add the build to
+# their addresses, or browsers may combine a new version with old, cached scripts
 RUN set -eu; \
   mkdir -p /out/ROOT; \
   unzip -q "guacamole-${GUAC_VER}.war" -d /out/ROOT; \
+  index=/out/ROOT/index.html; \
+  build="$(sed -n 's/.*<meta name="build" content="\([0-9]*\)".*/\1/p' "$index")"; \
+  test -n "$build"; \
+  sed -i -E "s/(src|href)=\"([^\"?:]+\.(js|css))\"/\1=\"\2?b=$build\"/g" "$index"; \
+  grep -q "guacamole-common-js/all.min.js?b=$build" "$index"; \
   find /out/ROOT -path /out/ROOT/WEB-INF -prune -o -type f \( -name '*.js' -o -name '*.css' \) -exec gzip -9 -n -k {} +
 
 # Patch the queries in the postgres extension. This fails the build if a patch
@@ -131,15 +138,19 @@ RUN apt-get update \
 # Tune tomcat:
 # - don't scan every jar for JSP tag libraries, there are none
 # - compress responses, and use the compressed copies of static files
+# - have browsers check whether scripts and styles have changed before using a
+#   cached copy. This includes 304 responses, for copies cached without this rule
 RUN set -eu; \
   rm -rf "$CATALINA_HOME"/webapps.dist "$CATALINA_HOME"/webapps/*; \
   cd "$CATALINA_HOME/conf"; \
   sed -i 's/^\(tomcat\.util\.scan\.StandardJarScanFilter\.jarsToSkip=\).*/\1*.jar,\\/' catalina.properties; \
   sed -i 's/<Connector port="8080" protocol="HTTP\/1.1"/& compression="on"/' server.xml; \
   sed -i 's/<servlet-class>org\.apache\.catalina\.servlets\.DefaultServlet<\/servlet-class>/&<init-param><param-name>precompressed<\/param-name><param-value>true<\/param-value><\/init-param>/' web.xml; \
+  sed -i 's|^</web-app>|<filter><filter-name>revalidate</filter-name><filter-class>org.apache.catalina.filters.ExpiresFilter</filter-class><async-supported>true</async-supported><init-param><param-name>ExpiresDefault</param-name><param-value>access plus 0 seconds</param-value></init-param><init-param><param-name>ExpiresExcludedResponseStatusCodes</param-name><param-value></param-value></init-param></filter><filter-mapping><filter-name>revalidate</filter-name><url-pattern>*.js</url-pattern><url-pattern>*.css</url-pattern><url-pattern>*.json</url-pattern></filter-mapping>\n&|' web.xml; \
   grep -q 'jarsToSkip=\*\.jar' catalina.properties; \
   grep -q 'compression="on"' server.xml; \
-  grep -q 'precompressed' web.xml
+  grep -q 'precompressed' web.xml; \
+  grep -q 'ExpiresFilter' web.xml
 
 COPY --from=server /out/ /
 RUN ldconfig
